@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { getCurrentStaff } from '@/lib/admin/auth';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -16,6 +17,8 @@ export const fetchCache = 'force-no-store';
  */
 export async function GET(req: NextRequest) {
   try {
+    // The middleware only proves that someone is signed in; this proves it is clinic staff.
+    if (!(await getCurrentStaff())) return NextResponse.json({ error: 'unauthorized' }, { status: 401 });
     const url = new URL(req.url);
     const sessionId = url.searchParams.get('session_id');
 

@@ -1,8 +1,10 @@
 // app/admin/marhaba/page.tsx
-// Marhaba Sales dashboard. Protected by middleware.ts (requires login).
+// Marhaba Sales dashboard. Staff only (checked in the page; middleware.ts only requires a login).
 
 import { getSupabaseAdmin } from '@/lib/supabase';
+import { getCurrentStaff } from '@/lib/admin/auth';
 import Link from 'next/link';
+import { redirect } from 'next/navigation';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -87,6 +89,8 @@ export default async function MarhabaAdminPage({
 }: {
   searchParams: Promise<{ q?: string; status?: string }>;
 }) {
+  // The middleware only proves that someone is signed in; this proves it is clinic staff.
+  if (!(await getCurrentStaff())) redirect('/admin/login');
   const sp = await searchParams;
   const { dashboard, leads, demos, recentCalls, error } = await loadData(sp);
 

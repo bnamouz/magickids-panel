@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseAdmin } from '@/lib/supabase';
+import { getCurrentStaff } from '@/lib/admin/auth';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -11,6 +12,8 @@ export async function GET(
   { params }: { params: { id: string } }
 ) {
   try {
+    // The middleware only proves that someone is signed in; this proves it is clinic staff.
+    if (!(await getCurrentStaff())) return NextResponse.json({ error: 'unauthorized' }, { status: 401 });
     const reportId = params.id;
     if (!reportId) {
       return NextResponse.json({ error: 'report_id חובה' }, { status: 400 });

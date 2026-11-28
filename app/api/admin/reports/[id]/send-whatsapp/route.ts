@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseAdmin } from '@/lib/supabase';
+import { getCurrentStaff } from '@/lib/admin/auth';
 import { sessionTrack } from '@/lib/intake/adult';
 
 export const dynamic = 'force-dynamic';
@@ -30,6 +31,8 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> },
 ) {
   try {
+    // The middleware only proves that someone is signed in; this proves it is clinic staff.
+    if (!(await getCurrentStaff())) return NextResponse.json({ error: 'unauthorized' }, { status: 401 });
     const { id: reportId } = await params;
     const body = await req.json().catch(() => ({}));
     const phoneOverride: string | undefined = body?.phone;

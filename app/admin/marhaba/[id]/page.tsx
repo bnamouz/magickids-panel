@@ -2,8 +2,9 @@
 // Marhaba lead drill-down: full profile + call log + transcripts
 
 import { getSupabaseAdmin } from '@/lib/supabase';
+import { getCurrentStaff } from '@/lib/admin/auth';
 import Link from 'next/link';
-import { notFound } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -53,6 +54,8 @@ function fmtDuration(secs: number | null | undefined) {
 }
 
 export default async function LeadDetailPage({ params }: { params: Promise<{ id: string }> }) {
+  // The middleware only proves that someone is signed in; this proves it is clinic staff.
+  if (!(await getCurrentStaff())) redirect('/admin/login');
   const { id: idStr } = await params;
   const id = parseInt(idStr, 10);
   if (!Number.isFinite(id)) return notFound();

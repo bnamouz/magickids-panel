@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSupabaseServerClient } from '@/lib/admin/auth';
+import { escapeLikePattern, getSupabaseServerClient, sameEmail } from '@/lib/admin/auth';
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { createClient } from '@supabase/supabase-js';
 
@@ -62,7 +62,7 @@ export async function GET(req: NextRequest) {
     const { data: staff, error: staffError } = await admin
       .from('staff_users')
       .select('id, email, full_name, role, is_active')
-      .ilike('email', user.email)
+      .ilike('email', escapeLikePattern(user.email))
       .maybeSingle();
 
     if (staffError) {
@@ -73,7 +73,8 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    if (!staff) {
+    // ilike can match on wildcards; only an exact address counts.
+    if (!staff || !sameEmail(staff.email, user.email)) {
       console.error('[verify] no staff row for email:', user.email);
       return NextResponse.json(
         { ok: false, reason: 'not_staff', email: user.email },
