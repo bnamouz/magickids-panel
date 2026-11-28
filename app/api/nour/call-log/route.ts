@@ -50,7 +50,9 @@ export async function POST(req: NextRequest) {
 
   const validHmac = signature ? verifyHmacSignature(rawBody, signature) : false;
   const authHeader = req.headers.get('authorization');
-  const validBearer = authHeader === `Bearer ${process.env.VOICE_AGENT_TOKEN}`;
+  // An unset token must not turn "Bearer undefined" into a valid credential.
+  const agentToken = process.env.VOICE_AGENT_TOKEN || '';
+  const validBearer = !!agentToken && authHeader === `Bearer ${agentToken}`;
 
   if (!validHmac && !validBearer) {
     return NextResponse.json({ success: false, error: 'unauthorized' }, { status: 401 });
