@@ -36,6 +36,7 @@ export function supabaseStore(db: SupabaseClient): Store {
     async updateMessage(id, patch) {
       const update: Record<string, unknown> = {};
       if (patch.direction) update.direction = patch.direction;
+      if (typeof patch.body === 'string') update.body = patch.body.slice(0, 8000);
       if (patch.status) update.status = patch.status;
       if (patch.send_id !== undefined) update.send_id = patch.send_id;
       if (patch.meta && Object.keys(patch.meta).length) {

@@ -137,7 +137,7 @@ async function setup() {
       } catch (e) { if (e.code === '23505') return { status: 'duplicate' }; throw e; }
     },
     recentBot: (c) => q("select id,reference_id,body from institute_wa_messages where chat_phone=$1 and direction='bot' and created_at>now()-interval '30 minutes'", [c]),
-    async updateMessage(id, p) { await q('update institute_wa_messages set status=coalesce($2,status), send_id=coalesce($3,send_id), meta=meta||$4 where id=$1', [id, p.status ?? null, p.send_id ?? null, p.meta ?? {}]); },
+    async updateMessage(id, p) { await q('update institute_wa_messages set status=coalesce($2,status), send_id=coalesce($3,send_id), meta=meta||$4, body=coalesce($5,body) where id=$1', [id, p.status ?? null, p.send_id ?? null, p.meta ?? {}, p.body ?? null]); },
     history: (c, n, ex) => q("select direction,body,status from (select * from institute_wa_messages where chat_phone=$1 and id<>$3 and direction in ('inbound','bot','staff') order by created_at desc limit $2) x order by created_at", [c, n, ex]),
     async pause(c, until, reason) { await q('update institute_wa_chats set paused_until=$2, paused_reason=$3 where chat_phone=$1', [c, until.toISOString(), reason]); },
     async flag(c, reason) { await q('update institute_wa_chats set needs_staff=true, staff_reason=$2 where chat_phone=$1', [c, reason]); },
@@ -251,8 +251,15 @@ test('AI failure sends nothing and flags; needs_staff and triggers flag with pol
   const flagged = await t.q('select chat_phone, staff_reason from institute_wa_chats where needs_staff order by chat_phone');
   assert.deepEqual(flagged.map(f => f.chat_phone), ['972501000001', '972501000002', '972501000003']);
   assert.match(flagged[2].staff_reason, /^document_request/);
-  // Flagged chats stay silent until staff marks them handled.
-  assert.equal((await processEvent(ev({ from: '972501000002@c.us', body: 'שוב' }), t.deps())).reason, 'needs_staff');
+  // Flagged chats: sensitive follow-ups stay silent, simple information is still answered.
+  t.setModel({ reply: '', link_keys: [], needs_staff: true, reason: 'תור קיים' });
+  assert.equal((await processEvent(ev({ from: '972501000002@c.us', body: 'ומה עם התור?' }), t.deps())).reason, 'needs_staff');
+  t.setModel({ reply: 'הטלפון של המכון הוא 054-402-0043.', link_keys: [], needs_staff: false, reason: '' });
+  const before = t.sent.length;
+  assert.equal((await processEvent(ev({ from: '972501000002@c.us', body: 'לאיזה טלפון להתקשר?' }), t.deps())).action, 'sent');
+  assert.equal(t.sent.length, before + 1);
+  assert.match(t.sent.at(-1).body, /054-402-0043/);
+  assert.equal((await t.q("select needs_staff from institute_wa_chats where chat_phone='972501000002'"))[0].needs_staff, true);
 });
 
 test('non-text messages get a short text request and are flagged; no model call', async () => {
@@ -270,6 +277,22 @@ test('burst: five photos at once produce a single reply', async () => {
   const outs = await Promise.all([1, 2, 3, 4, 5].map((i) => processEvent(ev({ type: 'image', body: '', id: `false_972501234567@c.us_IMG${i}`, from: '972501234567@c.us' }), t.deps())));
   assert.equal(t.sent.length, 1);
   assert.equal(outs.filter((o) => o.action === 'sent').length, 1);
+});
+
+test('voice notes are transcribed and answered like text; no media or failed transcription falls back', async () => {
+  const t = await setup();
+  const urls = [];
+  const transcribe = async (u) => { urls.push(u); return u.includes('fail') ? null : 'שלום, באילו ימים יש MOXO?'; };
+  const p = (o) => { const x = payload(o); x.data.media = o.media; return g.parseEvent(x); };
+  const out = await processEvent(p({ type: 'ptt', body: '', media: 'https://media.example/v1.ogg', from: '972502000001@c.us' }), t.deps({ transcribe }));
+  assert.equal(out.action, 'sent');
+  assert.equal(t.calls(), 1);
+  const [m] = await t.q("select body, meta->>'transcribed' tr from institute_wa_messages where chat_phone='972502000001' and direction='inbound'");
+  assert.deepEqual(m, { body: 'שלום, באילו ימים יש MOXO?', tr: 'true' });
+  const fb = await processEvent(p({ type: 'ptt', body: '', media: 'https://media.example/fail.ogg', from: '972502000002@c.us' }), t.deps({ transcribe }));
+  assert.equal(fb.action, 'sent');
+  assert.match(t.sent.at(-1).body, /הודעות כתובות/);
+  assert.equal(g.parseEvent({ data: { from: 'a', media: 'http://insecure/x' } }).mediaUrl, null);
 });
 
 test('first message out of office hours mentions staff follow-up; history is passed to the model', async () => {
