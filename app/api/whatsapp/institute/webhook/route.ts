@@ -3,7 +3,7 @@ import { getSupabaseAdmin } from '@/lib/supabase';
 import { sendInstituteWhatsAppText } from '@/lib/whatsapp-ultramsg';
 import { instanceMatches, parseEvent, readConfig, secretMatches } from '@/lib/institute-wa/guards';
 import { processEvent } from '@/lib/institute-wa/process';
-import { generateModelReply } from '@/lib/institute-wa/reply';
+import { generateModelReply, transcribeVoice } from '@/lib/institute-wa/reply';
 import { supabaseStore } from '@/lib/institute-wa/store';
 
 /**
@@ -41,6 +41,7 @@ export async function POST(req: NextRequest) {
     store: supabaseStore(getSupabaseAdmin()),
     config,
     model: (messages) => generateModelReply(messages),
+    transcribe: (url) => transcribeVoice(url),
     send: ({ toPhone, body, referenceId }) => sendInstituteWhatsAppText({ toPhone, body, referenceId }),
   }).then((outcome) => {
     console.log('[institute-wa]', JSON.stringify({ action: outcome.action, reason: outcome.reason, mode: config.mode }));

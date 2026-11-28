@@ -95,8 +95,10 @@ export function buildSystemPrompt(lang: 'he' | 'ar') {
 reason הוא הסבר פנימי קצר בעברית לצוות (לא נשלח ללקוח).`;
 }
 
-export function buildMessages(lang: 'he' | 'ar', history: HistoryItem[], latest: string) {
-  const msgs: { role: 'system' | 'user' | 'assistant'; content: string }[] = [{ role: 'system', content: buildSystemPrompt(lang) }];
+export const FLAGGED_NOTE = `\n\nהשיחה הזו כבר הועברה לצוות המכון בנושא קודם. עני רק על שאלות מידע כלליות: ימי פעילות, טלפון, כתובת, שירותים, קישורים ושאלונים. על כל דבר אחר (תור קיים, מסמך, תשלום/עלות שאינה בידע, שאלה רפואית) החזירי needs_staff=true ו־reply ריק — הצוות כבר יודע ויחזור.`;
+
+export function buildMessages(lang: 'he' | 'ar', history: HistoryItem[], latest: string, opts: { flagged?: boolean } = {}) {
+  const msgs: { role: 'system' | 'user' | 'assistant'; content: string }[] = [{ role: 'system', content: buildSystemPrompt(lang) + (opts.flagged ? FLAGGED_NOTE : '') }];
   for (const h of history.slice(-10)) {
     if (!h.body) continue;
     const content = h.body.replace(/[\u200b\u2063]/g, '').slice(0, 1500);
@@ -145,3 +147,28 @@ export const INSTITUTE_KNOWLEDGE = `את שרה, המזכירה הווירטוא
 מכון ילדי הקסם (טלפון ווואטסאפ): 054-402-0043. מייל: magickids@magickidsinstitute.com.
 כתובת המכון (אבחוני קשב וטיפולים): רחוב דאהר עומר אלזידאני 9, שפרעם.
 אין להמציא מספרים, שמות, מחירים או מועדים. במקרה של חוסר מידע — הצוות יחזור.`;
+
+
+const MAX_AUDIO_BYTES = 20 * 1024 * 1024;
+/** Transcribes a WhatsApp voice note (Hebrew / Palestinian Arabic) with OpenAI. Returns null on any failure. */
+export async function transcribeVoice(mediaUrl: string, fetchImpl: typeof fetch = fetch): Promise<string | null> {
+  const apiKey = process.env.OPENAI_API_KEY;
+  if (!apiKey || !/^https:\/\//i.test(mediaUrl)) return null;
+  try {
+    const audio = await fetchImpl(mediaUrl, { cache: 'no-store', redirect: 'follow', signal: AbortSignal.timeout(15000) });
+    if (!audio.ok) return null;
+    const buf = await audio.arrayBuffer();
+    if (!buf.byteLength || buf.byteLength > MAX_AUDIO_BYTES) return null;
+    const form = new FormData();
+    form.append('file', new Blob([buf], { type: audio.headers.get('content-type') || 'audio/ogg' }), 'voice.ogg');
+    form.append('model', process.env.INSTITUTE_WA_TRANSCRIBE_MODEL || 'whisper-1');
+    form.append('prompt', 'הודעה קולית מהורה למכון ילדי הקסם, בעברית או בערבית פלסטינית מדוברת. رسالة صوتية من أهل لمعهد أطفال السحر.');
+    const res = await fetchImpl('https://api.openai.com/v1/audio/transcriptions', {
+      method: 'POST', headers: { authorization: `Bearer ${apiKey}` }, body: form, cache: 'no-store', signal: AbortSignal.timeout(30000),
+    });
+    if (!res.ok) return null;
+    const data: any = await res.json().catch(() => null);
+    const text = String(data?.text ?? '').replace(/[\u200b\u2063]/g, '').trim().slice(0, 4000);
+    return /[\p{L}]{2,}/u.test(text) ? text : null;
+  } catch { return null; }
+}

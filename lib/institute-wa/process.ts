@@ -11,7 +11,7 @@
  *  - Per-chat and global caps are enforced atomically in SQL before any send.
  */
 import type { VoiceLinkKey } from '@/lib/voice/links';
-import { type BotConfig, type WaEvent, classifyOutgoing, detectLanguage, ignoreReason, isOfficeHours, isTextMessage, staffTrigger } from './guards';
+import { type BotConfig, type WaEvent, classifyOutgoing, detectLanguage, ignoreReason, isOfficeHours, isTextMessage, isVoiceMessage, staffTrigger } from './guards';
 import { TEMPLATES, buildMessages, composeMessage, type HistoryItem, type ModelReply } from './reply';
 
 export type ChatRow = {
@@ -22,7 +22,7 @@ export interface Store {
   /** Inserts the event row keyed by provider_id; 'duplicate' if it already exists. */
   claim(row: { chat_phone: string; chat_id: string; name: string; direction: 'inbound' | 'staff' | 'bot_echo'; status: 'received' | 'matched'; provider_id: string; reference_id: string | null; body: string; type: string; mode: string; meta: Record<string, unknown> }): Promise<{ status: 'claimed'; id: string; previous: ChatRow | null } | { status: 'duplicate' }>;
   recentBot(chat_phone: string, minutes: number): Promise<{ id: string; reference_id: string | null; body: string | null }[]>;
-  updateMessage(id: string, patch: { direction?: string; status?: string; meta?: Record<string, unknown>; send_id?: string | null }): Promise<void>;
+  updateMessage(id: string, patch: { body?: string; direction?: string; status?: string; meta?: Record<string, unknown>; send_id?: string | null }): Promise<void>;
   history(chat_phone: string, limit: number, excludeId: string): Promise<HistoryItem[]>;
   pause(chat_phone: string, until: Date, reason: 'staff_takeover' | 'manual'): Promise<void>;
   flag(chat_phone: string, reason: string): Promise<void>;
@@ -30,10 +30,11 @@ export interface Store {
 }
 export type Sender = (args: { toPhone: string; body: string; referenceId: string }) => Promise<{ ok: boolean; id?: string; error?: string }>;
 export type Model = (messages: ReturnType<typeof buildMessages>) => Promise<ModelReply | null>;
+export type Transcriber = (mediaUrl: string) => Promise<string | null>;
 
 export type Outcome = { action: string; reason?: string; reply?: string };
 
-export async function processEvent(e: WaEvent, deps: { store: Store; send: Sender; model: Model; config: BotConfig; now?: () => Date }): Promise<Outcome> {
+export async function processEvent(e: WaEvent, deps: { store: Store; send: Sender; model: Model; transcribe?: Transcriber; config: BotConfig; now?: () => Date }): Promise<Outcome> {
   const { store, config } = deps;
   const now = deps.now ?? (() => new Date());
   const ignored = ignoreReason(e, config);
@@ -51,8 +52,8 @@ export async function processEvent(e: WaEvent, deps: { store: Store; send: Sende
     return { action: 'staff_takeover', reason: until.toISOString() };
   }
 
-  const lang = detectLanguage(e.body);
-  const claimed = await store.claim({ chat_phone: e.chatPhone, chat_id: e.chatId, name: e.name, direction: 'inbound', status: 'received', provider_id: e.providerId!, reference_id: null, body: e.body, type: e.type, mode: config.mode, meta: { event: e.event, language: lang } });
+  const claimedLang = detectLanguage(e.body);
+  const claimed = await store.claim({ chat_phone: e.chatPhone, chat_id: e.chatId, name: e.name, direction: 'inbound', status: 'received', provider_id: e.providerId!, reference_id: null, body: e.body, type: e.type, mode: config.mode, meta: { event: e.event, language: claimedLang } });
   if (claimed.status === 'duplicate') return { action: 'duplicate' };
   if (config.mode === 'off') return { action: 'logged', reason: 'mode_off' };
 
@@ -63,30 +64,47 @@ export async function processEvent(e: WaEvent, deps: { store: Store; send: Sende
     await store.updateMessage(claimed.id, { status: 'skipped', meta: { skip: 'paused' } });
     return { action: 'skipped', reason: 'paused' };
   }
-  if (prev?.needs_staff) { await store.updateMessage(claimed.id, { status: 'skipped', meta: { skip: 'needs_staff' } }); return { action: 'skipped', reason: 'needs_staff' }; }
-
+  const flagged = !!prev?.needs_staff;
   const firstMessage = !prev;
   const afterHoursNote = firstMessage && !isOfficeHours(now());
+
+  // Voice notes are transcribed and then handled exactly like a written message.
+  let text = isTextMessage(e) ? e.body : '';
+  if (!text && isVoiceMessage(e) && e.mediaUrl && deps.transcribe) {
+    const t = await deps.transcribe(e.mediaUrl).catch(() => null);
+    if (t) {
+      text = t;
+      await store.updateMessage(claimed.id, { body: t, meta: { transcribed: true } });
+    }
+  }
+  const lang = text ? detectLanguage(text) : claimedLang;
   let reply: string, linkKeys: VoiceLinkKey[] = [], staffReason: string | null = null, emergency = false;
 
-  if (!isTextMessage(e)) {
+  if (!text) {
+    // Already waiting for staff: don't repeat the "please write" note.
+    if (flagged) { await store.updateMessage(claimed.id, { status: 'skipped', meta: { skip: 'needs_staff' } }); return { action: 'skipped', reason: 'needs_staff' }; }
     reply = TEMPLATES.nonText[lang];
     staffReason = `non_text:${e.type}`;
   } else {
-    const trigger = staffTrigger(e.body);
+    const trigger = staffTrigger(text);
     const history = await store.history(e.chatPhone, 10, claimed.id);
-    const model = await deps.model(buildMessages(lang, history, e.body));
+    const model = await deps.model(buildMessages(lang, history, text, { flagged }));
     if (!model) {
-      await store.flag(e.chatPhone, 'ai_failed');
+      if (!flagged) await store.flag(e.chatPhone, 'ai_failed');
       await store.updateMessage(claimed.id, { status: 'skipped', meta: { skip: 'ai_failed' } });
       return { action: 'flagged', reason: 'ai_failed' };
     }
     linkKeys = model.link_keys;
     emergency = trigger === 'urgent';
-    if (model.needs_staff || trigger) {
+    if (flagged && (model.needs_staff || (trigger && !emergency) || !model.reply)) {
+      // Staff already has this chat; stay silent on anything that isn't simple information.
+      await store.updateMessage(claimed.id, { status: 'skipped', meta: { skip: 'needs_staff' } });
+      return { action: 'skipped', reason: 'needs_staff' };
+    }
+    if (!flagged && (model.needs_staff || trigger)) {
       staffReason = [trigger, model.reason || (model.needs_staff ? 'model_needs_staff' : '')].filter(Boolean).join(': ').slice(0, 200);
       reply = model.reply || TEMPLATES.staff[lang];
-    } else reply = model.reply;
+    } else reply = model.reply || TEMPLATES.staff[lang];
   }
 
   if (staffReason) await store.flag(e.chatPhone, staffReason);

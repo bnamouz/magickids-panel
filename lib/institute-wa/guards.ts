@@ -93,6 +93,8 @@ export type WaEvent = {
   name: string;
   type: string;
   body: string;
+  /** https media URL supplied by UltraMsg for voice/media messages, if any. */
+  mediaUrl: string | null;
 };
 
 export function parseEvent(payload: any): WaEvent | null {
@@ -116,6 +118,7 @@ export function parseEvent(payload: any): WaEvent | null {
     name: String(d.pushname ?? d.notifyName ?? '').slice(0, 160),
     type: String(d.type ?? 'chat').slice(0, 40) || 'chat',
     body: typeof d.body === 'string' ? d.body.slice(0, 8000) : '',
+    mediaUrl: typeof d.media === 'string' && /^https:\/\//i.test(d.media) ? d.media.slice(0, 2000) : null,
   };
 }
 
@@ -157,6 +160,11 @@ export function classifyOutgoing(e: WaEvent, recentBot: { reference_id: string |
 }
 
 const TEXT_TYPES = new Set(['chat', 'text']);
+const VOICE_TYPES = new Set(['ptt', 'audio', 'voice']);
+export function isVoiceMessage(e: WaEvent) {
+  return VOICE_TYPES.has(e.type);
+}
+
 export function isTextMessage(e: WaEvent) {
   return TEXT_TYPES.has(e.type) && e.body.trim().length > 0;
 }
