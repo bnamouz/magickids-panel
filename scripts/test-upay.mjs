@@ -98,14 +98,18 @@ const pg=new PGlite();
 await pg.exec('create role anon; create role authenticated; create role service_role;');
 await pg.exec(fs.readFileSync('supabase/migrations/20261129120000_upay_payments.sql','utf8'));
 const enc=(v)=>v!==null&&typeof v==='object'?JSON.stringify(v):v;
-const db={from(table){let cols='*',single=false,filters=[],order='',limit='',updates=null,insert=null;
-  const q={select(v='*'){cols=v;return q;},insert(v){insert=v;return q;},update(v){updates=v;return q;},eq(k,v){filters.push([k,'=',v]);return q;},in(k,v){filters.push([k,'in',v]);return q;},
+const db={from(table){let cols='*',single=false,filters=[],order='',limit='',updates=null,insert=null,del=false,head=false,count=false;
+  const q={select(v='*',o){cols=v;if(o?.head)head=true;if(o?.count)count=true;return q;},insert(v){insert=v;return q;},update(v){updates=v;return q;},delete(){del=true;return q;},
+    eq(k,v){filters.push([k,'=',v]);return q;},in(k,v){filters.push([k,'in',v]);return q;},gt(k,v){filters.push([k,'>',v]);return q;},lt(k,v){filters.push([k,'<',v]);return q;},
+    is(k,v){filters.push([k,'is',v]);return q;},not(k,op,v){filters.push([k,'not '+op,v]);return q;},
     order(k,o){order=` order by ${k} ${o?.ascending===false?'desc':'asc'}`;return q;},limit(n){limit=` limit ${Number(n)}`;return q;},single(){single=true;return q;},maybeSingle(){single=true;return q;},
     then(res,rej){return (async()=>{try{const p=[];const P=(v)=>{p.push(enc(v));return '$'+p.length;};
-      const where=filters.map(([k,op,v])=>op==='in'?`${k} in (${v.map(P).join(',')})`:`${k}=${P(v)}`).join(' and ');
+      const where=filters.map(([k,op,v])=>op==='in'?(v.length?`${k} in (${v.map(P).join(',')})`:'false'):op==='is'?`${k} is null`:op==='not is'?`${k} is not null`:op==='not in'?`${k} not in (${String(v).replace(/[()]/g,'').split(',').map(P).join(',')})`:`${k}${op}${P(v)}`).join(' and ');
       let sql;
       if(insert){const ks=Object.keys(insert);sql=`insert into ${table} (${ks.join(',')}) values (${ks.map((k)=>P(insert[k])).join(',')}) returning ${cols}`;}
       else if(updates){sql=`update ${table} set ${Object.entries(updates).map(([k,v])=>`${k}=${P(v)}`).join(',')}${where?' where '+where:''} returning ${cols}`;}
+      else if(del){sql=`delete from ${table}${where?' where '+where:''} returning id`;}
+      else if(head&&count){const r=await pg.query(`select count(*)::int n from ${table}${where?' where '+where:''}`,p);return {data:null,count:r.rows[0].n,error:null};}
       else sql=`select ${cols} from ${table}${where?' where '+where:''}${order}${limit}`;
       const r=await pg.query(sql,p);const rows=r.rows.map((row)=>Object.fromEntries(Object.entries(row).map(([k,v])=>[k,v instanceof Date?v.toISOString():v])));
       return {data:single?rows[0]??null:rows,error:null};}catch(error){return {data:null,error:{code:error.code,message:'db'}};}})().then(res,rej);}};return q;}};
@@ -257,7 +261,7 @@ test('separate budgets: anonymous callbacks exhaust their attempts, the trusted 
 });
 
 test('IPN body: streamed with a hard 16 KB cap, no Content-Length trust, always 200', async () => {
-  const route=compile('app/api/payments/upay/ipn/route.ts',{'next/server':{},'@/lib/payments/upay-service':{collectParams:svc.collectParams,handleCallback:async(_s,m)=>{seen.push(m.params);return {outcome:'x'};}}});
+  const route=compile('app/api/payments/upay/ipn/route.ts',{'next/server':{},'@/lib/payments/adhd-card':{afterCallback:async()=>null},'@/lib/payments/upay-service':{collectParams:svc.collectParams,handleCallback:async(_s,m)=>{seen.push(m.params);return {outcome:'x'};}}});
   const seen=[];
   const mk=(body,headers={})=>{const r=new Request('https://app.example.test/api/payments/upay/ipn?ref=MK-ABCDEFGHJK',{method:'POST',body,headers,duplex:'half'});r.nextUrl=new URL(r.url);return r;};
   let res=await route.POST(mk('transactionid=1&amount=1',{'content-type':'application/x-www-form-urlencoded'})); assert.equal(res.status,200); assert.equal(await res.text(),'OK');
@@ -270,4 +274,245 @@ test('IPN body: streamed with a hard 16 KB cap, no Content-Length trust, always 
 
 test('migration grants the service role explicitly', () => {
   assert.match(fs.readFileSync('supabase/migrations/20261129120000_upay_payments.sql','utf8'),/grant select, insert, update, delete on table public\.upay_payments to service_role;/);
+});
+
+
+// ================= stage 2: parent card payments for ADHD prepayments =================
+const base=fs.readFileSync('supabase/migrations/20261018120000_adhd_payment_requests.sql','utf8').split('insert into storage.buckets')[0];
+await pg.exec("create table audit_log (id bigserial primary key, actor_id uuid, actor_type text not null check (actor_type in ('user','system','parent','teacher','external')), action text, entity_type text, entity_id uuid, metadata jsonb, created_at timestamptz default now());");
+await pg.exec(base);
+await pg.exec(fs.readFileSync('supabase/migrations/20261130090000_adhd_card_payments.sql','utf8'));
+const SECRET='x'.repeat(40);
+const sent=[]; let notifyResult='accepted';
+const notify={notifyOnce:async(id,phone,message)=>{sent.push({id,phone,message});await new Promise((r)=>setTimeout(r,5));return notifyResult;}};
+const tokens=compile('lib/booking/payment-tokens.ts');
+const approval=compile('lib/booking/adhd-approval.ts',{'@/lib/supabase':{getSupabaseAdmin:()=>db},'@/lib/moxo/notification':notify,'@/lib/booking/payment-tokens':tokens});
+const prices=compile('lib/booking/payments.ts');
+const card=compile('lib/payments/adhd-card.ts',{'@/lib/supabase':{getSupabaseAdmin:()=>db},'@/lib/booking/payments':prices,'@/lib/booking/adhd-approval':approval,'@/lib/payments/upay':upayWithFetch,'@/lib/payments/upay-service':svc});
+process.env.UPAY_PARENT_CARD_ENABLED='1'; process.env.UPAY_ACCEPT_NULL_CURRENCY='1'; // live UPAY returns currency null for NIS; the owner opt-in is tested separately below
+// UPAY mock that answers per reference from a table of transactions.
+let upayTx=[]; const calls={n:0};
+const perRef=async(_url,init)=>{calls.n++;const msgs=JSON.parse(new URLSearchParams(init.body).get('msgs'));const ref=msgs[1].request.parameters.paymentdetails;return new Response(JSON.stringify(ok(upayTx.filter((t)=>t.productdescription.includes(ref)))),{status:200});};
+lookupFetch=perRef;
+const input=(o={})=>({visitType:'assessment',fund:'clalit',moxo:true,childName:'ילד בדיקה',childId:'123456782',parentName:'הורה בדיקה',phone:'+972501234567',language:'ar',...o});
+let ipN=0; const ctx=(o={})=>({ip:`10.0.0.${++ipN}`,baseUrl:'https://app.example.test',secret:SECRET,...o});
+const reqRow=async(ref)=>(await pg.query('select r.* from adhd_payment_requests r join upay_payments p on p.id=r.upay_payment_id where p.reference=$1',[ref])).rows[0];
+const paidTx=(ref,o={})=>tx({productdescription:`${ref} אבחון`,amount:'2360',cashierid:String(700000000+Math.floor(Math.random()*1e8)),...o});
+const ipnHit=(ref)=>svc.handleCallback('ipn',{method:'POST',contentType:'application/x-www-form-urlencoded',params:{ref,transactionid:'1',fourdigits:'4242'}}).then((r)=>card.afterCallback(r.row));
+const returnHit=(ref)=>svc.handleCallback('return',{method:'GET',contentType:null,params:{ref,fourdigits:'4242'}}).then((r)=>card.afterCallback(r.row));
+
+test('card flag: off unless UPAY_PARENT_CARD_ENABLED=1 and UPAY configured; prices come from amountFor()', async () => {
+  lookupFetch=perRef; // tests run after module setup; stage-1 tests replaced the mock
+  assert.equal(card.parentCardEnabled({...ENV}),false); assert.equal(card.parentCardEnabled({...ENV,UPAY_PARENT_CARD_ENABLED:'true'}),false);
+  assert.equal(card.parentCardEnabled({UPAY_PARENT_CARD_ENABLED:'1'}),false); assert.equal(card.parentCardEnabled({...ENV,UPAY_PARENT_CARD_ENABLED:'1'}),true);
+  assert.deepEqual(card.adhdCardClientConfig({}),{cardEnabled:false,cardPrices:null});
+  assert.deepEqual(card.adhdCardClientConfig({...ENV,UPAY_PARENT_CARD_ENABLED:'1'}),{cardEnabled:true,cardPrices:{assessment:1416,assessmentMoxo:2360,followup:590}});
+  process.env.UPAY_PARENT_CARD_ENABLED='0';
+  try { await assert.rejects(()=>card.createCardCheckout(input(),ctx()),(e)=>e.code==='card_unavailable'); } finally { process.env.UPAY_PARENT_CARD_ENABLED='1'; }
+  assert.equal((await pg.query("select count(*)::int n from adhd_payment_requests")).rows[0].n,0);
+});
+
+test('card create: server amount, hidden awaiting_card row linked to one UPAY row, same checkout on resubmit, no messages', async () => {
+  const c=await card.createCardCheckout(input(),ctx());
+  assert.equal(c.action,'https://app.upay.co.il/API6/clientsecure/redirectpage.php'); assert.match(c.reference,/^MK-[A-Z2-7]{10}$/);
+  assert.equal(c.fields.amount,'2360'); assert.ok(c.fields.paymentdetails.startsWith(c.reference+' ')); assert.equal(c.fields.maxpayments,'1'); assert.equal(c.fields.lang,'HE');
+  assert.equal(c.fields.returnurl,`https://app.example.test/api/payments/upay/return?ref=${c.reference}`);
+  const r=await reqRow(c.reference); assert.equal(r.status,'awaiting_card'); assert.equal(r.payment_method,'card'); assert.equal(r.proof_path,null); assert.equal(r.booking_token_hash,null); assert.equal(r.amount_ils,2360);
+  const p=(await pg.query('select * from upay_payments where reference=$1',[c.reference])).rows[0]; assert.equal(p.purpose,'adhd_payment'); assert.equal(p.target_id,r.id); assert.equal(Number(p.expected_amount),2360);
+  const again=await card.createCardCheckout(input(),ctx()); assert.equal(again.reference,c.reference); assert.equal(again.reused,true);
+  assert.equal((await pg.query("select count(*)::int n from adhd_payment_requests where card_pair_hash=$1",[r.card_pair_hash])).rows[0].n,1);
+  const f=await card.createCardCheckout(input({visitType:'followup',moxo:true}),ctx()); assert.equal(f.fields.amount,'590'); // MOXO only applies to assessments
+  assert.equal(sent.length,0); assert.ok(card.ADMIN_HIDDEN_STATUSES.includes('awaiting_card'));
+  const st=await card.publicStatus(c.reference); assert.deepEqual(st,{status:'pending',visitType:'assessment',notified:false});
+});
+
+test('card create limits: per IP and per parent+child, counted after insert, rejected attempts leave no rows', async () => {
+  const ip='10.9.9.9';
+  for (let i=0;i<5;i++) await card.createCardCheckout(input({childId:String(200000000+i),phone:`+97250111000${i}`}),ctx({ip}));
+  await assert.rejects(()=>card.createCardCheckout(input({childId:'299999999',phone:'+972501119999'}),ctx({ip})),(e)=>e.code==='rate_limited'&&e.status===429);
+  const pair=input({childId:'311111111',phone:'+972502220000'});
+  for (let i=0;i<3;i++) await card.createCardCheckout({...pair,fund:['clalit','leumit','private'][i]},ctx()); // different fund = new attempt
+  await assert.rejects(()=>card.createCardCheckout({...pair,fund:'meuhedet'},ctx()),(e)=>e.code==='rate_limited');
+  const h=(await pg.query("select count(*)::int n from adhd_payment_requests where child_id='311111111'")).rows[0].n; assert.equal(h,3);
+  assert.equal((await pg.query("select count(*)::int n from adhd_payment_requests where child_id='299999999'")).rows[0].n,0);
+  assert.equal((await pg.query("select count(*)::int n from adhd_payment_requests where upay_payment_id is null")).rows[0].n,0);
+});
+
+test('verified card payment: approved exactly once although return, IPN, status poll and reconciler race', async () => {
+  const c=await card.createCardCheckout(input({childId:'400000001',phone:'+972503330001',language:'en'}),ctx());
+  upayTx.push(paidTx(c.reference,{cashierid:'192969565'}));
+  await pg.query("update upay_payments set created_at=now()-interval '10 minutes' where reference=$1",[c.reference]);
+  const before=sent.length;
+  const res=await Promise.all([returnHit(c.reference),ipnHit(c.reference),card.publicStatus(c.reference),card.reconcileCardPayments(),ipnHit(c.reference)]);
+  assert.equal(sent.length-before,1,'one WhatsApp'); const msg=sent.at(-1); assert.equal(msg.phone,'+972503330001'); assert.match(msg.message,/#pay=[0-9a-f]{48}/); assert.match(msg.id,/^adhd-pay:.*:approved:/);
+  const r=await reqRow(c.reference); assert.equal(r.status,'approved'); assert.ok(r.booking_token_hash); assert.ok(r.card_approved_at); assert.equal(r.card_notify_state,'accepted'); assert.equal(r.reviewed_by,null);
+  const token=msg.message.match(/#pay=([0-9a-f]{48})/)[1]; assert.equal(tokens.tokenHash(token),r.booking_token_hash);
+  const audits=(await pg.query("select * from audit_log where entity_id=$1",[r.id])).rows; assert.equal(audits.length,1); assert.equal(audits[0].actor_type,'system'); assert.equal(audits[0].action,'adhd_payment_card_approved');
+  assert.equal(audits[0].metadata.upay_cashierid,'192969565');
+  // Later replays change nothing.
+  await returnHit(c.reference); await ipnHit(c.reference); await card.reconcileCardPayments();
+  assert.equal(sent.length-before,1); assert.equal((await reqRow(c.reference)).booking_token_hash,r.booking_token_hash);
+  const st=await card.publicStatus(c.reference); assert.deepEqual(st,{status:'paid',visitType:'assessment',notified:true});
+  assert.equal(JSON.stringify(st).includes('400000001')||JSON.stringify(st).includes('+97250'),false);
+  const d=(await card.loadCardDetails([r.id]))[r.id]; assert.equal(d.upayStatus,'paid'); assert.equal(d.cashierId,'192969565'); assert.equal(d.last4,'4242'); assert.equal(d.autoApproved,true); assert.equal(d.whatsapp,'accepted');
+});
+
+test('card amount tampering: a wrong amount at UPAY or a changed snapshot goes to card_review, never approved', async () => {
+  const before=sent.length;
+  const a=await card.createCardCheckout(input({childId:'400000002',phone:'+972503330002'}),ctx());
+  upayTx.push(paidTx(a.reference,{amount:'1'}));
+  await returnHit(a.reference); let r=await reqRow(a.reference); assert.equal(r.status,'card_review'); assert.equal(r.booking_token_hash,null);
+  assert.deepEqual(await card.publicStatus(a.reference),{status:'pending',visitType:'assessment',notified:false});
+  const b=await card.createCardCheckout(input({childId:'400000003',phone:'+972503330003'}),ctx());
+  await pg.query("update adhd_payment_requests set amount_ils=1416 where upay_payment_id=(select id from upay_payments where reference=$1)",[b.reference]); // snapshot no longer matches moxo=true
+  upayTx.push(paidTx(b.reference)); await ipnHit(b.reference);
+  r=await reqRow(b.reference); assert.equal(r.status,'card_review'); assert.equal(sent.length,before);
+  assert.equal(upay.toAgorot('2360.00'),236000); assert.equal(upay.toAgorot('2359.999'),null); assert.equal(upay.toAgorot(0),null); assert.equal(upay.toAgorot('1e3'),null); assert.equal(upay.toAgorot(2360),236000);
+});
+
+test('card replay: a UPAY transaction already credited to one request cannot approve another', async () => {
+  const before=sent.length;
+  const a=await card.createCardCheckout(input({childId:'400000004',phone:'+972503330004'}),ctx());
+  const b=await card.createCardCheckout(input({childId:'400000005',phone:'+972503330005'}),ctx());
+  upayTx.push(paidTx(`${a.reference} ${b.reference}`,{productdescription:`${a.reference} ${b.reference}`,cashierid:'555000111'}));
+  await returnHit(a.reference); assert.equal((await reqRow(a.reference)).status,'approved');
+  await returnHit(b.reference); const r=await reqRow(b.reference); assert.equal(r.status,'card_review'); assert.equal(r.booking_token_hash,null);
+  assert.equal(sent.length-before,1);
+});
+
+test('card wrong reference: unknown refs and look-alike descriptions never match', async () => {
+  const before=sent.length;
+  assert.equal(await card.publicStatus('MK-QQQQQQQQQQ'),null); assert.equal(await card.publicStatus('not-a-ref'),null);
+  const t=(await svc.createPayment({purpose:'test',amount:1,description:'x',createdBy:null,baseUrl:'https://app.example.test'})).row;
+  assert.equal(await card.publicStatus(t.reference),null); // test payments are not ADHD
+  const a=await card.createCardCheckout(input({childId:'400000006',phone:'+972503330006'}),ctx());
+  upayTx.push(tx({productdescription:`${a.reference}X אבחון`,amount:'2360',cashierid:'555000222'}),tx({productdescription:`X${a.reference} אבחון`,amount:'2360',cashierid:'555000223'}));
+  await returnHit(a.reference); assert.equal((await reqRow(a.reference)).status,'awaiting_card');
+  assert.equal(upay.hasReference(`${a.reference} x`,a.reference),true); assert.equal(upay.hasReference(`${a.reference}x`,a.reference),false);
+  assert.equal((await card.afterCallback(null)),null); assert.equal(sent.length,before);
+});
+
+test('card null currency: manual review unless UPAY_ACCEPT_NULL_CURRENCY=1', async () => {
+  delete process.env.UPAY_ACCEPT_NULL_CURRENCY;
+  const before=sent.length;
+  const a=await card.createCardCheckout(input({childId:'400000007',phone:'+972503330007'}),ctx());
+  upayTx.push(paidTx(a.reference,{currency:null}));
+  await returnHit(a.reference); let r=await reqRow(a.reference); assert.equal(r.status,'card_review');
+  const p=(await pg.query('select raw_lookup from upay_payments where reference=$1',[a.reference])).rows[0]; assert.equal(p.raw_lookup.decision.reason,'currency_unknown'); assert.equal(p.raw_lookup.observed_currency,null);
+  process.env.UPAY_ACCEPT_NULL_CURRENCY='1';
+  try {
+    const b=await card.createCardCheckout(input({childId:'400000008',phone:'+972503330008'}),ctx());
+    upayTx.push(paidTx(b.reference,{currency:null})); await returnHit(b.reference); assert.equal((await reqRow(b.reference)).status,'approved');
+    const c2=await card.createCardCheckout(input({childId:'400000009',phone:'+972503330009'}),ctx());
+    upayTx.push(paidTx(c2.reference,{currency:'USD'})); await returnHit(c2.reference); assert.equal((await reqRow(c2.reference)).status,'card_review');
+  } finally { process.env.UPAY_ACCEPT_NULL_CURRENCY='1'; }
+  assert.equal(sent.length-before,1);
+  assert.equal(upay.nullCurrencyAccepted('prescription_renewal',{UPAY_ACCEPT_NULL_CURRENCY:'1'}),false); assert.equal(upay.nullCurrencyAccepted('test',{}),true);
+});
+
+test('card unpaid and declined: pending, then failed; no token and no message', async () => {
+  const before=sent.length;
+  const a=await card.createCardCheckout(input({childId:'400000010',phone:'+972503330010'}),ctx());
+  assert.equal((await card.publicStatus(a.reference)).status,'pending');
+  upayTx.push(paidTx(a.reference,{transferstatus:'R'}));
+  await pg.query("update upay_payments set last_verify_at=null where reference=$1",[a.reference]);
+  assert.equal((await card.publicStatus(a.reference)).status,'failed');
+  const r=await reqRow(a.reference); assert.equal(r.status,'awaiting_card'); assert.equal(r.booking_token_hash,null); assert.equal(sent.length,before);
+  // Retry on the same checkout succeeds later.
+  upayTx.push(paidTx(a.reference)); await pg.query("update upay_payments set last_verify_at=null where reference=$1",[a.reference]);
+  assert.equal((await card.publicStatus(a.reference)).status,'paid'); assert.equal(sent.length-before,1);
+});
+
+test('reconciliation: lost callbacks, paid-but-unapproved, stuck WhatsApp step, expiry, late payment, budgets', async () => {
+  const before=sent.length;
+  // (a) Parent closed the tab, no callbacks at all: found by the reconciler.
+  const a=await card.createCardCheckout(input({childId:'400000011',phone:'+972503330011'}),ctx());
+  upayTx.push(paidTx(a.reference));
+  let out=await card.reconcileCardPayments(); assert.equal((await reqRow(a.reference)).status,'awaiting_card'); // too fresh (2 min grace)
+  await pg.query("update upay_payments set created_at=now()-interval '5 minutes' where reference=$1",[a.reference]);
+  out=await card.reconcileCardPayments(); assert.ok(out.checked>=1); assert.ok(out.approved>=1); assert.equal((await reqRow(a.reference)).status,'approved');
+  // (b) Marked paid but the process died before approving.
+  const b=await card.createCardCheckout(input({childId:'400000012',phone:'+972503330012'}),ctx());
+  await pg.query("update upay_payments set status='paid', upay_cashierid='888777666', paid_at=now(), verified_at=now() where reference=$1",[b.reference]);
+  out=await card.reconcileCardPayments(); assert.equal((await reqRow(b.reference)).status,'approved');
+  // (c) Approved, then died before the WhatsApp: after the lease a new link is issued and sent.
+  const c=await card.createCardCheckout(input({childId:'400000013',phone:'+972503330013'}),ctx());
+  const rc=await reqRow(c.reference);
+  await pg.query("update upay_payments set status='paid', upay_cashierid='888777667', paid_at=now() where reference=$1",[c.reference]);
+  await pg.query("update adhd_payment_requests set status='approved', booking_token_hash=$2, card_approved_at=now(), card_notify_state='pending', card_notify_claimed_at=now()-interval '5 minutes' where id=$1",[rc.id,'0'.repeat(64)]);
+  const n0=sent.length; out=await card.reconcileCardPayments(); assert.equal(out.resent,1); assert.equal(sent.length-n0,1);
+  const rc2=await reqRow(c.reference); assert.notEqual(rc2.booking_token_hash,'0'.repeat(64)); assert.equal(rc2.card_notify_state,'accepted');
+  out=await card.reconcileCardPayments(); assert.equal(out.resent,0);
+  // (d) Old unpaid attempt expires (hidden), a late payment is still approved.
+  const d=await card.createCardCheckout(input({childId:'400000014',phone:'+972503330014'}),ctx());
+  await pg.query("update adhd_payment_requests set created_at=now()-interval '25 hours' where upay_payment_id=(select id from upay_payments where reference=$1)",[d.reference]);
+  await pg.query("update upay_payments set created_at=now()-interval '25 hours', last_verify_at=now() where reference=$1",[d.reference]);
+  out=await card.reconcileCardPayments(); assert.equal((await reqRow(d.reference)).status,'card_expired');
+  upayTx.push(paidTx(d.reference)); await pg.query("update upay_payments set last_verify_at=null where reference=$1",[d.reference]);
+  await card.reconcileCardPayments(); assert.equal((await reqRow(d.reference)).status,'approved');
+  // (e) Anonymous callers exhausted their budget; the trusted reconciler still verifies.
+  const e=await card.createCardCheckout(input({childId:'400000015',phone:'+972503330015'}),ctx());
+  await pg.query("update upay_payments set verify_attempts=30, created_at=now()-interval '10 minutes', last_verify_at=now()-interval '6 minutes' where reference=$1",[e.reference]);
+  upayTx.push(paidTx(e.reference));
+  assert.equal((await svc.handleCallback('ipn',{method:'GET',contentType:null,params:{ref:e.reference}})).outcome,'attempts_exhausted');
+  await card.reconcileCardPayments(); assert.equal((await reqRow(e.reference)).status,'approved');
+  // Mismatch is never cleared by the reconciler.
+  const m=await card.createCardCheckout(input({childId:'400000016',phone:'+972503330016'}),ctx());
+  upayTx.push(paidTx(m.reference,{amount:'5'})); await returnHit(m.reference); await card.reconcileCardPayments();
+  assert.equal((await reqRow(m.reference)).status,'card_review');
+  // Cadence: every 5 min in the first hour, then hourly; nothing in the first 2 minutes.
+  const now=new Date('2026-12-01T10:00:00Z'); const at=(min)=>new Date(now.getTime()-min*60000).toISOString();
+  assert.equal(card.reconcileDue({created_at:at(1),last_verify_at:null},now),false); assert.equal(card.reconcileDue({created_at:at(3),last_verify_at:null},now),true);
+  assert.equal(card.reconcileDue({created_at:at(30),last_verify_at:at(4)},now),false); assert.equal(card.reconcileDue({created_at:at(30),last_verify_at:at(5)},now),true);
+  assert.equal(card.reconcileDue({created_at:at(120),last_verify_at:at(30)},now),false); assert.equal(card.reconcileDue({created_at:at(120),last_verify_at:at(61)},now),true);
+  assert.ok(sent.length-before>=5);
+});
+
+test('admin card re-check: trusted path, approves a found payment, reports details; not for bank rows', async () => {
+  const a=await card.createCardCheckout(input({childId:'400000017',phone:'+972503330017'}),ctx());
+  const r=await reqRow(a.reference);
+  let c=await card.adminCardRecheck(r.id); assert.equal(c.outcome,'pending'); assert.equal(c.status,'awaiting_card'); assert.equal(c.card.reference,a.reference);
+  upayTx.push(paidTx(a.reference,{cashierid:'999888777'}));
+  c=await card.adminCardRecheck(r.id); assert.equal(c.outcome,'throttled'); // still 10 s apart
+  await pg.query("update upay_payments set last_verify_at=now()-interval '11 seconds', verify_attempts=30 where reference=$1",[a.reference]);
+  c=await card.adminCardRecheck(r.id); assert.equal(c.outcome,'approved'); assert.equal(c.status,'approved'); assert.equal(c.card.cashierId,'999888777'); assert.equal(c.card.autoApproved,true);
+  await pg.query("insert into adhd_payment_requests (id,visit_type,fund,moxo,amount_ils,payment_method,child_name,child_id,parent_name,phone,language,proof_path,proof_type,status,ip_hash) values (gen_random_uuid(),'assessment','clalit',false,1416,'bank','ab','123456789','cd','+972501234567','he','x.pdf','application/pdf','pending','h')");
+  const bank=(await pg.query("select id from adhd_payment_requests where payment_method='bank' limit 1")).rows[0];
+  assert.equal(await card.adminCardRecheck(bank.id),null);
+  const attempts=await card.loadRecentCardAttempts(); assert.ok(attempts.every((x)=>['awaiting_card','card_expired'].includes(x.status))); assert.ok(attempts.length>0);
+});
+
+test('card schema: proof only for bank/Bit, card-only statuses, approved card rows must be linked', async () => {
+  const ins=(o)=>pg.query(`insert into adhd_payment_requests (id,visit_type,fund,moxo,amount_ils,payment_method,child_name,child_id,parent_name,phone,language,proof_path,proof_type,status,ip_hash,upay_payment_id) values (gen_random_uuid(),'assessment','clalit',false,1416,$1,'ab','123456789','cd','+972501234567','he',$2,$3,$4,'h',$5)`,[o.method,o.proof??null,o.proof?'application/pdf':null,o.status,o.pay??null]);
+  await assert.rejects(()=>ins({method:'bank',status:'pending'})); // bank needs a proof
+  await assert.rejects(()=>ins({method:'card',proof:'p1.pdf',status:'awaiting_card'})); // card never has one
+  await assert.rejects(()=>ins({method:'card',status:'pending'})); // card rows never enter the manual proof queue
+  await assert.rejects(()=>ins({method:'card',status:'approved'})); // approved card row needs its UPAY payment
+  await assert.rejects(()=>ins({method:'bank',proof:'p2.pdf',status:'awaiting_card'}));
+  await ins({method:'card',status:'awaiting_card'}); await ins({method:'bank',proof:'p3.pdf',status:'pending'});
+  const p=(await pg.query("select id from upay_payments where purpose='adhd_payment' limit 1")).rows[0];
+  await assert.rejects(()=>ins({method:'card',status:'card_review',pay:p.id})); // a UPAY payment links to one request only
+  const t=(await pg.query("select target_id from upay_payments where purpose='adhd_payment' limit 1")).rows[0];
+  await assert.rejects(()=>pg.query("insert into upay_payments(reference,purpose,target_id,expected_amount) values('MK-AAAAAAAAAB','adhd_payment',$1,1)",[t.target_id]));
+});
+
+test('reconcile endpoint auth: own secret or Vercel CRON_SECRET, timing-safe, nothing else', () => {
+  const h=(o)=>({headers:{get:(n)=>o[n]??null}}); const S='s'.repeat(40);
+  assert.equal(card.reconcileAuth(h({}),{UPAY_RECONCILE_SECRET:S}),false);
+  assert.equal(card.reconcileAuth(h({'x-reconcile-secret':S}),{UPAY_RECONCILE_SECRET:S}),true);
+  assert.equal(card.reconcileAuth(h({'x-reconcile-secret':S+'x'}),{UPAY_RECONCILE_SECRET:S}),false);
+  assert.equal(card.reconcileAuth(h({'x-reconcile-secret':'short'}),{UPAY_RECONCILE_SECRET:'short'}),false);
+  assert.equal(card.reconcileAuth(h({authorization:`Bearer ${S}`}),{CRON_SECRET:S}),true);
+  assert.equal(card.reconcileAuth(h({authorization:`Bearer ${S}`}),{}),false);
+  assert.equal(card.reconcileAuth(h({'x-campaign-secret':S}),{CLINIC_CAMPAIGN_SECRET:S}),false);
+  const route=fs.readFileSync('app/api/cron/upay-reconcile/route.ts','utf8'); assert.match(route,/if \(!reconcileAuth\(req\)\)/); assert.doesNotMatch(route,/searchParams/);
+});
+
+test('card routes: create schema is strict and same-origin; status returns coarse fields only; return goes to the parent page', () => {
+  const r=fs.readFileSync('app/api/booking/adhd/payment/card/route.ts','utf8');
+  assert.match(r,/req\.headers\.get\('origin'\) !== req\.nextUrl\.origin/); assert.match(r,/moxo: z\.boolean\(\)/); assert.match(r,/consent: z\.literal\(true\), website: z\.literal\(''\)/); assert.match(r,/\.strict\(\)/);
+  assert.doesNotMatch(r.slice(r.indexOf('const schema'),r.indexOf('.strict()')),/amount/i); // the client never sends an amount
+  const st=fs.readFileSync('app/api/booking/adhd/payment/card/status/route.ts','utf8'); assert.match(st,/reply\(\{ status: s\.status, visitType: s\.visitType, notified: s\.notified \}\)/); assert.match(st,/no-referrer/);
+  const ret=fs.readFileSync('app/api/payments/upay/return/route.ts','utf8'); assert.match(ret,/\/book\/adhd\/paid\?ref=/);
+  const proof=fs.readFileSync('app/api/booking/adhd/payment/route.ts','utf8'); assert.match(proof,/method: z\.enum\(\['bank', 'bit'\]\)/); // bank/Bit flow unchanged
 });
