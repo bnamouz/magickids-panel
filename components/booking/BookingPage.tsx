@@ -78,11 +78,9 @@ export default function BookingPage({ clinic, initialLanguage, cardEnabled = fal
   useEffect(() => {
     if (clinic === 'adhd') {
       const params = new URLSearchParams(window.location.search);
+      if (params.get('visitType') === 'followup') setVisitType('followup');
       const method = params.get('method');
-      if (method === 'card' || method === 'bank') {
-        if (params.get('visitType') === 'followup') setVisitType('followup');
-        setInitialMethod(method);
-      }
+      if (method === 'card' || method === 'bank') setInitialMethod(method);
     }
     if (clinic === 'pediatrics' && new URLSearchParams(window.location.search).get('visit') === 'flu') setVisitType('flu');
     const hash = new URLSearchParams(window.location.hash.slice(1));
