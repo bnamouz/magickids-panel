@@ -468,12 +468,15 @@ export async function reconcileCardPayments(o: { now?: Date; fetchImpl?: typeof 
     const oldRows = (old.data ?? []) as { id: string; upay_payment_id: string }[];
     if (oldRows.length) {
       const pays = await db().from(PAY).select('*').in('id', oldRows.map((x) => x.upay_payment_id));
+      if (pays.error) out.errors++;
       const byId = new Map(((pays.data ?? []) as UpayPaymentRow[]).map((p) => [p.id, p]));
       for (const x of oldRows) {
         const pr = byId.get(x.upay_payment_id);
+        if (!pr) continue; // payment not readable: never treated as unpaid
         if (pr && (pr.status === 'paid' || pr.status === 'mismatch')) { if (timeLeft()) await fulfillCardPayment(pr, now).catch(() => null); continue; }
+        if (pr.status !== 'created' && pr.status !== 'failed') continue;
         const u = await db().from(REQ).update({ status: 'card_expired', updated_at: at }).eq('id', x.id).eq('status', 'awaiting_card').select('id');
-        if (u.data?.length) out.expired++;
+        if (u.error) out.errors++; else if (u.data?.length) out.expired++;
       }
     }
 
