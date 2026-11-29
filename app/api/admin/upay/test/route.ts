@@ -56,7 +56,7 @@ export async function POST(req: NextRequest) {
     if (!isPaymentReference(body.data.reference)) return reply({ error: 'invalid_reference' }, 400);
     const row = await byReference(body.data.reference);
     if (!row) return reply({ error: 'not_found' }, 404);
-    const v = await verifyPayment(row);
+    const v = await verifyPayment(row, { force: true }); // admin re-check: past the cap, still 10 s apart
     return reply({ ok: true, outcome: v.outcome, payment: adminSummary(v.row) });
   } catch (e) {
     const m = e instanceof Error ? e.message : '';

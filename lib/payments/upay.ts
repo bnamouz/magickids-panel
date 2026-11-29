@@ -79,7 +79,7 @@ export function callbackUrls(baseUrl: string, reference: string) {
   return { returnUrl: `${base}/api/payments/upay/return?ref=${ref}`, ipnUrl: `${base}/api/payments/upay/ipn?ref=${ref}` };
 }
 
-const SECRET_KEY_RE = /(^|_)(key|apikey|password|passwordmd5|session|sessionid|token|cvv|cvc|cvv2|expiry|expdate|expirationdate|cardexp|cardnumber|creditcardnumber|pan|track2)$/i;
+export const SECRET_KEY_RE = /(^|[_.])(key|apikey|password|passwordmd5|session|sessionid|token|cvv|cvc|cvv2|expiry|expdate|expirationdate|cardexp|cardnumber|creditcardnumber|pan|track2)$/i;
 /** Deep copy without secrets or card data: secret-like keys are dropped, any 12–19 digit run keeps only its last 4 digits. */
 export function sanitizeUpay(value: unknown, depth = 0): unknown {
   if (depth > 8) return null;
@@ -167,15 +167,18 @@ export const PAID_STATUSES = ['S'] as const;
 /** Statuses UPAY uses for refused / cancelled / failed transfers. */
 export const FAILED_STATUSES = ['R', 'C', 'N', 'F', 'U'] as const;
 const ACCEPTED_CURRENCIES = new Set(['NIS', 'ILS', '1']);
+/** UPAY is reported to return currency = null for plain shekel charges. Until the live test confirms it, a missing
+ *  currency is accepted only for these purposes; any other purpose gets mismatch / currency_unknown. */
+export const NULL_CURRENCY_ACCEPTED_FOR: readonly string[] = ['test'];
 
 export type Decision =
   | { status: 'paid'; transaction: UpayTransaction }
   | { status: 'pending'; reason: 'no_transaction' | 'not_final' }
   | { status: 'failed'; reason: 'declined'; transferstatus: string | null }
-  | { status: 'mismatch'; reason: 'multiple_paid' | 'amount' | 'currency'; transaction?: UpayTransaction };
+  | { status: 'mismatch'; reason: 'multiple_paid' | 'amount' | 'currency' | 'currency_unknown'; transaction?: UpayTransaction };
 
 /** Pure decision: paid only with exactly one successful transaction carrying our reference, the expected amount and a shekel currency (or none). */
-export function decidePayment(row: { reference: string; expected_amount: number | string }, transactions: UpayTransaction[]): Decision {
+export function decidePayment(row: { reference: string; expected_amount: number | string; purpose?: string }, transactions: UpayTransaction[]): Decision {
   const expected = Number(row.expected_amount);
   const mine = transactions.filter((t) => t.productdescription.includes(row.reference));
   if (!mine.length) return { status: 'pending', reason: 'no_transaction' };
@@ -184,6 +187,7 @@ export function decidePayment(row: { reference: string; expected_amount: number 
   if (paid.length === 1) {
     const t = paid[0];
     if (t.amount === null || !Number.isFinite(expected) || Math.abs(t.amount - expected) > 0.004) return { status: 'mismatch', reason: 'amount', transaction: t };
+    if (t.currency === null && !NULL_CURRENCY_ACCEPTED_FOR.includes(row.purpose ?? '')) return { status: 'mismatch', reason: 'currency_unknown', transaction: t };
     if (t.currency !== null && !ACCEPTED_CURRENCIES.has(t.currency)) return { status: 'mismatch', reason: 'currency', transaction: t };
     return { status: 'paid', transaction: t };
   }

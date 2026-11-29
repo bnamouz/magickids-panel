@@ -69,7 +69,7 @@ test('lookup errors: not configured, login denied, lookup error, bad JSON, HTTP 
 });
 
 test('decision: paid only with exactly one S transaction carrying the reference and the expected amount', () => {
-  const row={reference:'MK-ABCDEFGHJK',expected_amount:'1.00'};
+  const row={reference:'MK-ABCDEFGHJK',expected_amount:'1.00',purpose:'test'};
   assert.equal(upay.decidePayment(row,[tx()]).status,'paid');
   assert.equal(upay.decidePayment(row,[tx({currency:'NIS'})]).status,'paid'); assert.equal(upay.decidePayment(row,[tx({currency:'ILS'})]).status,'paid');
   assert.deepEqual(upay.decidePayment(row,[]),{status:'pending',reason:'no_transaction'});
@@ -81,6 +81,10 @@ test('decision: paid only with exactly one S transaction carrying the reference 
   assert.equal(upay.decidePayment(row,[tx({amount:0.5})]).reason,'amount'); assert.equal(upay.decidePayment(row,[tx({amount:null})]).reason,'amount');
   assert.equal(upay.decidePayment(row,[tx({amount:100})]).reason,'amount');
   assert.equal(upay.decidePayment(row,[tx({currency:'USD'})]).reason,'currency');
+  assert.deepEqual(upay.NULL_CURRENCY_ACCEPTED_FOR,['test']);
+  assert.equal(upay.decidePayment({...row,purpose:'test'},[tx()]).status,'paid');
+  for (const purpose of ['adhd_payment','prescription_renewal',undefined]) assert.equal(upay.decidePayment({...row,purpose},[tx()]).reason,'currency_unknown',String(purpose));
+  assert.equal(upay.decidePayment({...row,purpose:'adhd_payment'},[tx({currency:'NIS'})]).status,'paid');
   assert.equal(upay.decidePayment(row,[tx(),tx({cashierid:'987'})]).reason,'multiple_paid');
 });
 
@@ -128,12 +132,13 @@ test('flow: create → return with ref → verified paid once; replays and IPN a
   const r=await svc.handleCallback('return',{method:'GET',contentType:null,params:{ref,transactionid:'555001',cardnumber:'4580123412341234',status:'ok'}});
   assert.equal(r.outcome,'paid'); let row=await get(ref);
   assert.equal(row.status,'paid'); assert.equal(row.upay_cashierid,'555001'); assert.equal(row.upay_transfer_status,'S'); assert.ok(row.paid_at); assert.equal(row.verify_attempts,1);
-  assert.deepEqual(Object.keys(row.raw_return.params).sort(),['ref','status','transactionid']); // card number never stored
+  assert.deepEqual(row.raw_return.param_names,['ref','transactionid','cardnumber','status']); assert.deepEqual(row.raw_return.values,{ref,transactionid:'555001',status:'ok'}); assert.equal(JSON.stringify(row).includes('4580123412341234'),false); // card number: name only
+  assert.equal(row.raw_lookup.observed_currency,null); assert.equal(svc.adminSummary(row).observed_currency,'null');
   assert.equal(JSON.stringify(row).includes(KEY),false);
   const calls=lookupFetch.calls.length; const paidAt=row.paid_at.toISOString();
   const again=await svc.handleCallback('ipn',{method:'POST',contentType:'application/x-www-form-urlencoded',params:svc.collectParams(new URLSearchParams(`ref=${ref}`),'transactionid=555001&ref=MK-ZZZZZZZZZZ','application/x-www-form-urlencoded')});
   assert.equal(again.outcome,'already_final'); assert.equal(lookupFetch.calls.length,calls); // no UPAY call once paid
-  row=await get(ref); assert.equal(row.raw_ipn.count,1); assert.equal(row.raw_ipn.params.ref,ref); assert.equal(row.paid_at.toISOString(),paidAt); assert.equal(row.status,'paid');
+  row=await get(ref); assert.equal(row.raw_ipn.count,1); assert.equal(row.raw_ipn.values.ref,ref); assert.equal(row.raw_ipn.values.transactionid,'555001'); assert.equal(row.paid_at.toISOString(),paidAt); assert.equal(row.status,'paid');
   const s=svc.adminSummary(row); assert.equal(s.ipn_received,true); assert.deepEqual(s.ipn_param_names.sort(),['ref','transactionid']); assert.equal(s.status,'paid');
 });
 
@@ -189,6 +194,7 @@ test('callbacks: unknown or missing references do nothing; UPAY id alone only fi
 test('collectParams: query wins over body, JSON and form bodies, size caps', () => {
   assert.deepEqual(svc.collectParams(new URLSearchParams('ref=MK-ABCDEFGHJK'),'{"ref":"MK-ZZZZZZZZZZ","transactionid":12}','application/json'),{ref:'MK-ABCDEFGHJK',transactionid:'12'});
   assert.deepEqual(svc.collectParams(new URLSearchParams(''),'a=1&b=2',null),{a:'1',b:'2'});
+  assert.deepEqual(svc.collectParams(new URLSearchParams(''),'{not json',"application/json"),{}); // no raw _body
   assert.equal(svc.collectParams(new URLSearchParams(''),'x='+'9'.repeat(5000),null).x.length,1000);
 });
 
@@ -208,4 +214,60 @@ test('routes and admin gating (source checks)', () => {
   const ipn=fs.readFileSync('app/api/payments/upay/ipn/route.ts','utf8'); assert.match(ipn,/export const GET = handle;/); assert.match(ipn,/export const POST = handle;/); assert.match(ipn,/status: 200/);
   const ret=fs.readFileSync('app/api/payments/upay/return/route.ts','utf8'); assert.match(ret,/NextResponse\.redirect\(/);
   const lib=fs.readFileSync('lib/payments/upay.ts','utf8'); assert.equal(/console\./.test(lib)||/console\./.test(fs.readFileSync('lib/payments/upay-service.ts','utf8')),false); // nothing logged
+});
+
+test('strict callback storage: nested secrets, numeric PAN, camelCase tokens, oversized values', async () => {
+  const body=JSON.stringify({ref:'MK-ZZZZZZZZZZ',result:{session:'S1',details:{cardExpiry:'12/29',cvv:'123'},key:KEY},cardnumber:4580123412341234,
+    accessToken:'TOK-SECRET',apiKey:'AK-SECRET',CVV:'321',Expiry:'11/30',transactionid:4580123412341234,amount:1,errormessage:'x'.repeat(5000),list:[{token:'T'}],status:'ok '+'4580-1234-1234-1234'});
+  const params=svc.collectParams(new URLSearchParams('ref=MK-ABCDEFGHJK&data='+encodeURIComponent('{"cvv":"999","key":"QK"}')),body,'application/json');
+  assert.equal(params.ref,'MK-ABCDEFGHJK'); assert.equal(params.result,''); assert.equal(params.list,''); // nested: name only, never stringified
+  const rec=svc.callbackRecord(0,{method:'POST',contentType:'application/json',params},new Date());
+  assert.deepEqual(rec.param_names,['ref','data','result','cardnumber','accessToken','apiKey','CVV','Expiry','transactionid','amount','errormessage','list','status']);
+  assert.deepEqual(Object.keys(rec.values).sort(),['amount','errormessage','ref','status','transactionid']);
+  assert.equal(rec.values.transactionid,'****1234'); assert.equal(rec.values.status,'ok ****1234'); assert.equal(rec.values.errormessage.length,200);
+  const js=JSON.stringify(rec);
+  for (const bad of [KEY,'S1','12/29','"123"','321','11/30','TOK-SECRET','AK-SECRET','"T"','999','QK','4580123412341234','1234-1234']) assert.equal(js.includes(bad),false,bad);
+  const many=Object.fromEntries(Array.from({length:100},(_,i)=>['p'+i+'x'.repeat(200),'v']));
+  const big=svc.collectParams(new URLSearchParams(Object.entries(many)),'',null); assert.equal(Object.keys(big).length,0); // names over 80 chars are dropped
+  const capped=svc.callbackRecord(0,{method:'GET',contentType:null,params:Object.fromEntries(Array.from({length:100},(_,i)=>['p'+i,'v']))},new Date()); assert.equal(capped.param_names.length,60); assert.deepEqual(capped.values,{});
+});
+
+test('raw_lookup keeps only the explicit transaction fields', async () => {
+  const r0=(await svc.createPayment({purpose:'test',amount:1,description:'x',createdBy:null,baseUrl:'https://app.example.test'})).row;
+  lookupFetch=fakeFetch(ok([{...tx({productdescription:`${r0.reference} 4580123412341234`,cashierid:'999201',transferstatus:'P'}),cardnumber:'4580123412341234',cardexpiry:'12/29',sessionid:'SID',extra:{key:KEY}}]));
+  await svc.verifyPayment(r0); const row=await get(r0.reference);
+  assert.deepEqual(Object.keys(row.raw_lookup.transactions[0]).sort(),['amount','cashierid','currency','productdescription','transferstatus']);
+  const js=JSON.stringify(row.raw_lookup); for (const bad of ['4580123412341234','12/29','SID',KEY]) assert.equal(js.includes(bad),false,bad);
+});
+
+test('separate budgets: anonymous callbacks exhaust their attempts, the trusted admin re-check still marks paid', async () => {
+  assert.deepEqual([0,9,10,19,20,29].map((n)=>svc.verifyInterval(n)),[10000,10000,60000,60000,300000,300000]); assert.equal(svc.verifyInterval(29,true),10000);
+  const r0=(await svc.createPayment({purpose:'test',amount:1,description:'x',createdBy:null,baseUrl:'https://app.example.test'})).row;
+  lookupFetch=fakeFetch(ok([])); let t=new Date();
+  for (let i=0;i<svc.VERIFY_MAX_ATTEMPTS;i++) { const row=await get(r0.reference); const v=await svc.handleCallback('ipn',{method:'GET',contentType:null,params:{ref:r0.reference}},{now:t}); assert.equal(v.outcome,'pending',`attempt ${i}`); t=new Date(t.getTime()+svc.verifyInterval(row.verify_attempts+1)+1000); }
+  assert.equal(lookupFetch.calls.length,svc.VERIFY_MAX_ATTEMPTS);
+  assert.equal((await svc.handleCallback('return',{method:'GET',contentType:null,params:{ref:r0.reference}},{now:t})).outcome,'attempts_exhausted');
+  lookupFetch=fakeFetch(ok([tx({productdescription:r0.reference,cashierid:'999101'})]));
+  let row=await get(r0.reference);
+  assert.equal((await svc.verifyPayment(row,{now:new Date(new Date(row.last_verify_at).getTime()+5000),force:true})).outcome,'throttled'); // still 10 s apart
+  assert.equal((await svc.verifyPayment(row,{now:t,force:true})).outcome,'paid');
+  row=await get(r0.reference); assert.equal(row.status,'paid'); assert.equal(row.upay_cashierid,'999101');
+  const admin=fs.readFileSync('app/api/admin/upay/test/route.ts','utf8'); assert.match(admin,/verifyPayment\(row, \{ force: true \}\)/);
+  assert.doesNotMatch(fs.readFileSync('lib/payments/upay-service.ts','utf8').match(/export async function handleCallback[\s\S]*?\n}\n/)[0],/force/);
+});
+
+test('IPN body: streamed with a hard 16 KB cap, no Content-Length trust, always 200', async () => {
+  const route=compile('app/api/payments/upay/ipn/route.ts',{'next/server':{},'@/lib/payments/upay-service':{collectParams:svc.collectParams,handleCallback:async(_s,m)=>{seen.push(m.params);return {outcome:'x'};}}});
+  const seen=[];
+  const mk=(body,headers={})=>{const r=new Request('https://app.example.test/api/payments/upay/ipn?ref=MK-ABCDEFGHJK',{method:'POST',body,headers,duplex:'half'});r.nextUrl=new URL(r.url);return r;};
+  let res=await route.POST(mk('transactionid=1&amount=1',{'content-type':'application/x-www-form-urlencoded'})); assert.equal(res.status,200); assert.equal(await res.text(),'OK');
+  assert.deepEqual(seen.pop(),{ref:'MK-ABCDEFGHJK',transactionid:'1',amount:'1'});
+  let pulled=0; const stream=new ReadableStream({pull(c){pulled++; if(pulled>100) return c.close(); c.enqueue(new TextEncoder().encode('a='+'x'.repeat(8000)+'&'));}});
+  res=await route.POST(mk(stream,{'content-type':'application/x-www-form-urlencoded','content-length':'10'})); assert.equal(res.status,200);
+  assert.deepEqual(seen.pop(),{ref:'MK-ABCDEFGHJK'}); assert.ok(pulled<=4,`pulled ${pulled}`); // stopped reading early, body ignored
+  res=await route.GET(mk(undefined)); assert.equal(res.status,200);
+});
+
+test('migration grants the service role explicitly', () => {
+  assert.match(fs.readFileSync('supabase/migrations/20261129120000_upay_payments.sql','utf8'),/grant select, insert, update, delete on table public\.upay_payments to service_role;/);
 });

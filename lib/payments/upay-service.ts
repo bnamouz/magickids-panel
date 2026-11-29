@@ -4,19 +4,25 @@
  */
 import { getSupabaseAdmin } from '@/lib/supabase';
 import {
-  UPAY_REDIRECT_URL, buildHostedFormFields, callbackUrls, decidePayment, isPaymentReference, newPaymentReference, sanitizeUpay,
+  UPAY_REDIRECT_URL, buildHostedFormFields, callbackUrls, decidePayment, isPaymentReference, newPaymentReference,
   upayConfig, verifyByReference, type UpayTransaction,
 } from '@/lib/payments/upay';
 
 const TABLE = 'upay_payments';
 export const VERIFY_MIN_INTERVAL_MS = 10_000;
 export const VERIFY_MAX_ATTEMPTS = 30;
+/** Callback-triggered lookups back off as attempts grow (10 s ×10, 60 s ×10, then 5 min), so anonymous hits on a known
+ *  reference need about an hour to reach the cap. An admin re-check ignores the cap (still 10 s apart). */
+export function verifyInterval(attempts: number, force = false) {
+  if (force || attempts < 10) return VERIFY_MIN_INTERVAL_MS;
+  return attempts < 20 ? 60_000 : 300_000;
+}
 /** Rows in these states may still be (re)checked with UPAY. 'paid' is final; 'mismatch' waits for a person. */
 const OPEN = ['created', 'failed'];
 
 export type UpayPurpose = 'test' | 'adhd_payment' | 'prescription_renewal';
 export type UpayStatus = 'created' | 'paid' | 'failed' | 'mismatch';
-export type CallbackRecord = { received_at: string; count: number; method: string; content_type: string | null; params: Record<string, unknown> };
+export type CallbackRecord = { received_at: string; count: number; method: string; content_type: string | null; param_names: string[]; values: Record<string, string> };
 export type UpayPaymentRow = {
   id: string; reference: string; purpose: UpayPurpose; target_id: string | null; expected_amount: number | string; currency: string;
   status: UpayStatus; upay_cashierid: string | null; upay_transfer_status: string | null;
@@ -59,29 +65,47 @@ export async function findRowForCallback(params: Record<string, string>): Promis
   return null;
 }
 
-/** Stores what the callback carried (sanitized, size-capped). Never decides anything. */
+const MAX_PARAM_NAMES = 60;
+/** The only callback fields whose values are stored (scalars, masked, capped). Everything else: name only. */
+export const CALLBACK_VALUE_ALLOWLIST = ['ref', 'transactionid', 'cashierid', 'depositcashierid', 'amount', 'currency', 'errorcode', 'errormessage',
+  'status', 'transferstatus', 'numberpayments', 'fourdigits', 'last4'] as const;
+const maskText = (v: unknown, cap = 200) => String(v).replace(/\d(?:[ -]?\d){11,18}/g, (m) => `****${m.replace(/\D/g, '').slice(-4)}`).slice(0, cap);
+const safeName = (k: string) => k.replace(/[^\w.\-\[\]]/g, '?').slice(0, 80);
+
+/** What a callback carried, strictly: parameter names, plus values for allowlisted fields only. Never decides anything. */
+export function callbackRecord(prevCount: number, meta: { method: string; contentType: string | null; params: Record<string, string> }, now: Date): CallbackRecord {
+  const names = Object.keys(meta.params).slice(0, MAX_PARAM_NAMES);
+  const values: Record<string, string> = {};
+  for (const k of names) {
+    const v = meta.params[k];
+    if ((CALLBACK_VALUE_ALLOWLIST as readonly string[]).includes(k.toLowerCase()) && typeof v === 'string' && v !== '') values[k.toLowerCase()] = maskText(v);
+  }
+  return {
+    received_at: now.toISOString(), count: prevCount + 1, method: meta.method.slice(0, 10).replace(/[^A-Z]/gi, ''),
+    content_type: meta.contentType ? maskText(meta.contentType, 100) : null, param_names: names.map(safeName), values,
+  };
+}
+
 export async function recordCallback(row: UpayPaymentRow, source: 'return' | 'ipn', meta: { method: string; contentType: string | null; params: Record<string, string> }, now = new Date()) {
   const col = source === 'return' ? 'raw_return' : 'raw_ipn';
-  const prev = row[col];
-  const rec: CallbackRecord = {
-    received_at: now.toISOString(), count: (prev?.count ?? 0) + 1, method: meta.method.slice(0, 10),
-    content_type: meta.contentType?.slice(0, 100) ?? null, params: sanitizeUpay(meta.params) as Record<string, unknown>,
-  };
+  const rec = callbackRecord(row[col]?.count ?? 0, meta, now);
   await db().from(TABLE).update({ [col]: rec, updated_at: now.toISOString() }).eq('id', row.id);
   return { ...row, [col]: rec } as UpayPaymentRow;
 }
 
 export type VerifyOutcome = 'paid' | 'already_final' | 'pending' | 'failed' | 'mismatch' | 'throttled' | 'attempts_exhausted' | 'lookup_error' | 'not_configured';
-const txSummary = (t: UpayTransaction) => sanitizeUpay(t);
+/** raw_lookup keeps an explicit field list per transaction, nothing else from UPAY's answer. */
+const txSummary = (t: UpayTransaction) => ({ cashierid: t.cashierid, transferstatus: t.transferstatus ? maskText(t.transferstatus, 10) : null, amount: t.amount,
+  currency: t.currency ? maskText(t.currency, 10) : null, productdescription: maskText(t.productdescription) });
 
 /** Checks the row with UPAY, throttled per row (min interval + attempt cap, claimed atomically), and marks it paid at most once. */
-export async function verifyPayment(row: UpayPaymentRow, opts: { now?: Date; fetchImpl?: typeof fetch } = {}): Promise<{ outcome: VerifyOutcome; row: UpayPaymentRow }> {
+export async function verifyPayment(row: UpayPaymentRow, opts: { now?: Date; fetchImpl?: typeof fetch; force?: boolean } = {}): Promise<{ outcome: VerifyOutcome; row: UpayPaymentRow }> {
   const now = opts.now ?? new Date();
   const at = now.toISOString();
   if (!OPEN.includes(row.status)) return { outcome: 'already_final', row };
   if (!upayConfig()) return { outcome: 'not_configured', row };
-  if (row.verify_attempts >= VERIFY_MAX_ATTEMPTS) return { outcome: 'attempts_exhausted', row };
-  if (row.last_verify_at && now.getTime() - new Date(row.last_verify_at).getTime() < VERIFY_MIN_INTERVAL_MS) return { outcome: 'throttled', row };
+  if (!opts.force && row.verify_attempts >= VERIFY_MAX_ATTEMPTS) return { outcome: 'attempts_exhausted', row };
+  if (row.last_verify_at && now.getTime() - new Date(row.last_verify_at).getTime() < verifyInterval(row.verify_attempts, opts.force)) return { outcome: 'throttled', row };
   // Optimistic claim on the attempt counter: of two concurrent callbacks only one gets to call UPAY.
   const claim = await db().from(TABLE).update({ verify_attempts: row.verify_attempts + 1, last_verify_at: at, updated_at: at })
     .eq('id', row.id).eq('verify_attempts', row.verify_attempts).in('status', OPEN).select('id');
@@ -95,7 +119,8 @@ export async function verifyPayment(row: UpayPaymentRow, opts: { now?: Date; fet
     return { outcome: r.error === 'not_configured' ? 'not_configured' : 'lookup_error', row: { ...claimed, raw_lookup } };
   }
   const d = decidePayment(row, r.transactions);
-  const lookup = { at, decision: { status: d.status, reason: 'reason' in d ? d.reason : null }, transactions: r.transactions.slice(0, 20).map(txSummary) };
+  const observed = 'transaction' in d && d.transaction ? d.transaction : r.transactions.find((t) => t.productdescription.includes(row.reference)) ?? null;
+  const lookup = { at, decision: { status: d.status, reason: 'reason' in d ? d.reason : null }, observed_currency: observed ? (observed.currency ? maskText(observed.currency, 10) : null) : undefined, transactions: r.transactions.slice(0, 20).map(txSummary) };
 
   if (d.status === 'paid') {
     const patch = { status: 'paid', upay_cashierid: d.transaction.cashierid, upay_transfer_status: d.transaction.transferstatus, raw_lookup: lookup, verified_at: at, paid_at: at, updated_at: at };
@@ -134,28 +159,33 @@ export async function handleCallback(source: 'return' | 'ipn', meta: { method: s
 
 /** Admin view of one row: no secrets, callback parameter names only. */
 export function adminSummary(row: UpayPaymentRow) {
-  const lookup = (row.raw_lookup ?? {}) as { decision?: { status?: string; reason?: string | null }; error?: string; at?: string };
+  const lookup = (row.raw_lookup ?? {}) as { decision?: { status?: string; reason?: string | null }; error?: string; at?: string; observed_currency?: string | null };
   return {
     reference: row.reference, purpose: row.purpose, status: row.status, expected_amount: Number(row.expected_amount), currency: row.currency,
     upay_cashierid: row.upay_cashierid, upay_transfer_status: row.upay_transfer_status,
-    return_received: Boolean(row.raw_return), return_count: row.raw_return?.count ?? 0, return_param_names: Object.keys(row.raw_return?.params ?? {}),
-    ipn_received: Boolean(row.raw_ipn), ipn_count: row.raw_ipn?.count ?? 0, ipn_method: row.raw_ipn?.method ?? null, ipn_param_names: Object.keys(row.raw_ipn?.params ?? {}),
-    verify_attempts: row.verify_attempts, last_verify_at: row.last_verify_at, last_decision: lookup.decision ?? null, last_lookup_error: lookup.error ?? null,
+    return_received: Boolean(row.raw_return), return_count: row.raw_return?.count ?? 0, return_param_names: row.raw_return?.param_names ?? [],
+    ipn_received: Boolean(row.raw_ipn), ipn_count: row.raw_ipn?.count ?? 0, ipn_method: row.raw_ipn?.method ?? null, ipn_param_names: row.raw_ipn?.param_names ?? [],
+    verify_attempts: row.verify_attempts, last_verify_at: row.last_verify_at, last_decision: lookup.decision ?? null, observed_currency: lookup.observed_currency === undefined ? 'not_seen' : lookup.observed_currency ?? 'null', last_lookup_error: lookup.error ?? null,
     paid_at: row.paid_at, created_at: row.created_at,
   };
 }
 
-/** Callback parameters from the query string and a small form-encoded or JSON body. Values become strings; size-capped. */
+/** Callback parameters from the query string and a small form-encoded or JSON body: top-level names only, values
+ *  only for scalars (numbers become strings). Nested objects/arrays keep their name with an empty value and are
+ *  never stringified; an unparseable body is ignored. Query wins, so ?ref cannot be overridden. Size-capped. */
 export function collectParams(search: URLSearchParams, bodyText = '', contentType: string | null = null) {
   const out: Record<string, string> = {};
-  const put = (k: string, v: unknown) => { if (Object.keys(out).length < 60 && k.length <= 80 && !(k in out)) out[k] = (typeof v === 'string' ? v : JSON.stringify(v) ?? '').slice(0, 1000); };
+  const put = (k: string, v: unknown) => {
+    if (Object.keys(out).length >= MAX_PARAM_NAMES || !k || k.length > 80 || k in out) return;
+    out[k] = typeof v === 'string' ? v.slice(0, 1000) : typeof v === 'number' || typeof v === 'boolean' ? String(v) : '';
+  };
   search.forEach((v, k) => put(k, v));
   const body = bodyText.slice(0, 16_000).trim();
   if (body) {
-    if ((contentType ?? '').includes('json') || body.startsWith('{')) {
-      try { const j = JSON.parse(body); if (j && typeof j === 'object' && !Array.isArray(j)) for (const [k, v] of Object.entries(j)) put(k, v); } catch { put('_body', body); }
+    if ((contentType ?? '').includes('json') || body.startsWith('{') || body.startsWith('[')) {
+      try { const j = JSON.parse(body); if (j && typeof j === 'object' && !Array.isArray(j)) for (const [k, v] of Object.entries(j)) put(k, v); } catch { /* ignored */ }
     } else {
-      try { new URLSearchParams(body).forEach((v, k) => put(k, v)); } catch { put('_body', body); }
+      try { new URLSearchParams(body).forEach((v, k) => put(k, v)); } catch { /* ignored */ }
     }
   }
   return out;

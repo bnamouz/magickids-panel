@@ -8,7 +8,7 @@ type Payment = {
   upay_cashierid: string | null; upay_transfer_status: string | null;
   return_received: boolean; return_count: number; return_param_names: string[];
   ipn_received: boolean; ipn_count: number; ipn_method: string | null; ipn_param_names: string[];
-  verify_attempts: number; last_verify_at: string | null; last_decision: { status?: string; reason?: string | null } | null; last_lookup_error: string | null;
+  verify_attempts: number; last_verify_at: string | null; last_decision: { status?: string; reason?: string | null } | null; last_lookup_error: string | null; observed_currency: string;
   paid_at: string | null; created_at: string;
 };
 const STATUS: Record<Payment['status'], string> = { created: 'ממתין לאימות', paid: 'שולם ואומת מול UPAY', failed: 'העסקה נכשלה או בוטלה', mismatch: 'אי-התאמה – נדרשת בדיקה ידנית' };
@@ -27,6 +27,7 @@ function Details({ p }: { p: Payment }) {
   const rows: [string, ReactNode][] = [
     ['אסמכתא', <bdi key="r" dir="ltr">{p.reference}</bdi>], ['סטטוס', STATUS[p.status]], ['סכום', `${p.expected_amount} ₪`],
     ['מזהה עסקה ב-UPAY (cashierid)', p.upay_cashierid ? <bdi key="c" dir="ltr">{p.upay_cashierid}</bdi> : '—'], ['סטטוס העברה ב-UPAY', p.upay_transfer_status ?? '—'],
+    ['מטבע שהחזיר UPAY', p.observed_currency === 'not_seen' ? 'טרם נמצאה עסקה' : <bdi key="cur" dir="ltr">{p.observed_currency === 'null' ? 'null (ריק)' : p.observed_currency}</bdi>],
     ['חזרת דפדפן (return)', p.return_received ? `התקבלה (${p.return_count})` : 'לא התקבלה'],
     ['הודעת שרת (IPN)', p.ipn_received ? `התקבלה (${p.ipn_count}, ${p.ipn_method ?? ''})` : 'לא התקבלה'],
     ['שמות פרמטרים ב-return', p.return_param_names.length ? <bdi key="rp" dir="ltr">{p.return_param_names.join(', ')}</bdi> : '—'],

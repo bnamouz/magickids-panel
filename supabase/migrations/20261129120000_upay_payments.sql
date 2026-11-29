@@ -31,3 +31,5 @@ create index if not exists upay_payments_target_idx on public.upay_payments (tar
 alter table public.upay_payments enable row level security;
 -- No policies on purpose: only the server (service role) reads and writes this table.
 revoke all on table public.upay_payments from anon, authenticated;
+-- Explicit service-role access so it does not depend on default privileges.
+grant select, insert, update, delete on table public.upay_payments to service_role;
