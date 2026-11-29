@@ -72,6 +72,14 @@ Notes:
 - `leads_feed`: granted to the server only.
 - `staff_users`, `v_active_sessions`, `v_calendar_reservations`, `v_stuck_sessions`, `v_today_appointments`: run with the caller's rights.
 
+## Who can get an account
+
+A `before insert` trigger on `auth.users` (`public.block_non_staff_signup`, migration `20261129093000`) refuses to create an auth account unless the email already belongs to an active row in `staff_users`. It applies to every way of creating a user: sign-up, magic link, invite, and the dashboard.
+
+To add a staff member, insert them into `staff_users` first, then create or invite the auth account. A refused sign-up shows up in Supabase Auth as "Database error saving new user".
+
+The dashboard setting that allows new sign-ups is separate and was still on when the trigger was added.
+
 ## Changing policies
 
 Add a new migration under `supabase/migrations` and update this page. Do not edit policies in the Supabase dashboard, so the database and the code stay the same.
