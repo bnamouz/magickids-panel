@@ -10,7 +10,7 @@ import styles from './booking.module.css';
 import WorkdayRequest from './WorkdayRequest';
 import DoctorRequest from './DoctorRequest';
 import PaymentRequest, { type CardPrices } from './PaymentRequest';
-import { paymentCopy } from '@/lib/booking/payment-copy';
+import { paymentCopy, paymentLinkExpiredCopy } from '@/lib/booking/payment-copy';
 import { FUNDS, type Fund } from '@/lib/booking/payments';
 
 type Confirmation = { confirmed: true; clinic: Clinic; start: string; durationMinutes: number; reference: string; cancellationToken?: string; whatsapp?: string };
@@ -53,6 +53,7 @@ export default function BookingPage({ clinic, initialLanguage, cardEnabled = fal
   const [uncertain, setUncertain] = useState(false);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const retryBody = useRef<Record<string, unknown> | null>(null);
+  const expiredAlert = useRef<HTMLParagraphElement>(null);
   const load = useCallback(async (signal?: AbortSignal) => {
     if (clinic === 'adhd' && visitType === 'assessment' && !checkedToken) { setSlots([]); setLoading(false); return; }
     setLoading(true); setUnavailable(false);
@@ -114,8 +115,12 @@ export default function BookingPage({ clinic, initialLanguage, cardEnabled = fal
   const displayTime = (iso: string) => new Intl.DateTimeFormat(locale, { timeZone: TIME_ZONE, hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(iso));
   const displayDate = (iso: string) => new Intl.DateTimeFormat(locale, { timeZone: TIME_ZONE, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(iso));
   const errorText = t.errors[error as keyof typeof t.errors] ?? p.errors[error] ?? t.errors.unavailable;
-  const needsPayment = clinic === 'adhd' && !!fund && fund !== 'maccabi' && !payReady;
-  const gated = clinic === 'adhd' && (!fund || needsPayment);
+  const expiredOnSubmit = payError === 'payment_expired_submit';
+  const paymentExpired = clinic === 'adhd' && (payError === 'payment_expired' || expiredOnSubmit);
+  const needsPayment = clinic === 'adhd' && !!fund && fund !== 'maccabi' && !payReady && !paymentExpired;
+  const gated = clinic === 'adhd' && (!fund || needsPayment || paymentExpired);
+  const [expiredBeforePhone, expiredAfterPhone] = paymentLinkExpiredCopy[language][expiredOnSubmit ? 'submit' : 'open'].split('054-402-0043');
+  useEffect(() => { if (expiredOnSubmit) expiredAlert.current?.focus(); }, [expiredOnSubmit]);
   const phoneContacts = clinic === 'pediatrics' ? [
     { href: 'https://wa.me/972543496656', number: '054-349-6656', label: t.clinicPhone },
     { href: 'tel:+97248717911', number: '04-871-7911', label: t.clinicSecretary },
@@ -146,6 +151,10 @@ export default function BookingPage({ clinic, initialLanguage, cardEnabled = fal
         setConfirmation(result); setUncertain(false); retryBody.current = null; track('step', `booked_${clinic}_${visitType}`); return;
       }
       const code = result.error || 'processing';
+      if (code === 'payment_expired' && clinic === 'adhd') {
+        setPayError('payment_expired_submit'); setPayReady(false); setUncertain(false); retryBody.current = null;
+        return;
+      }
       setError(code);
       const pending = code === 'processing' || response.status >= 500;
       setUncertain(pending);
@@ -174,10 +183,11 @@ export default function BookingPage({ clinic, initialLanguage, cardEnabled = fal
         {!confirmation && clinic === 'pediatrics' && visitType === 'flu' && <div className={styles.notice} role="status"><strong>💉 {t.fluBanner}</strong><p>{t.fluIntro}</p><button type="button" className={styles.linkButton} onClick={() => { setVisitType('assessment'); const u = new URL(window.location.href); u.searchParams.delete('visit'); window.history.replaceState(null, '', u.toString()); }}>{t.fluSwitch}</button></div>}
         {!confirmation && clinic === 'pediatrics' && visitType !== 'flu' && <DoctorRequest key={clinic} language={language} clinic={clinic} />}
         {!confirmation && clinic === 'adhd' && <div className={styles.times} role="group" aria-label={t.visitType}>
-          {(['assessment', 'followup'] as const).map(kind => <button key={kind} type="button" disabled={sending || uncertain || payReady} aria-pressed={visitType === kind} onClick={() => { if (kind === visitType) return; setVisitType(kind); setIntakeReady(false); setCheckedToken(''); setSlots([]); setStart(''); setError(''); setLoading(true); }}>{t[kind]}</button>)}
+          {(['assessment', 'followup'] as const).map(kind => <button key={kind} type="button" disabled={sending || uncertain || payReady || paymentExpired} aria-pressed={visitType === kind} onClick={() => { if (kind === visitType) return; setVisitType(kind); setIntakeReady(false); setCheckedToken(''); setSlots([]); setStart(''); setError(''); setLoading(true); }}>{t[kind]}</button>)}
         </div>}
-        {!confirmation && clinic === 'adhd' && !payReady && <p className={styles.renewLink}>{t.renewAsk} <a href={`/prescription?lang=${language}`}>{t.renewLink}</a></p>}
+        {!confirmation && clinic === 'adhd' && !payReady && !paymentExpired && <p className={styles.renewLink}>{t.renewAsk} <a href={`/prescription?lang=${language}`}>{t.renewLink}</a></p>}
         {!confirmation && clinic === 'adhd' && <div className={styles.fundBox}>
+          {paymentExpired ? <p role="alert" tabIndex={-1} ref={expiredAlert} className={styles.error}>{expiredBeforePhone}<a className={styles.paymentIntakeLink} href="https://wa.me/972544020043"><bdi dir="ltr">054-402-0043</bdi></a>{expiredAfterPhone}</p> : <>
           {payError && <p role="alert" className={styles.error}>{p.errors[payError] ?? p.errors.invalid_payment}</p>}
           {payReady ? <p className={styles.paidBanner} role="status">✓ {p.paidReady} · {p.funds[fund as Fund]}</p> : <>
             <h3>{p.fundTitle}</h3><p className={styles.muted}>{p.fundHint}</p>
@@ -188,7 +198,7 @@ export default function BookingPage({ clinic, initialLanguage, cardEnabled = fal
               {visitType === 'assessment' && moxo && !sheli && <p className={styles.muted}>{p.moxoMaccabiNote}</p>}
               {visitType === 'assessment' && moxo && moxoReferral}
             </div>}
-          </>}
+          </>}</>}
         </div>}
         {!confirmation && needsPayment && <PaymentRequest key={`${fund}-${visitType}`} language={language} visitType={visitType === 'flu' ? 'assessment' : visitType} fund={fund as Exclude<Fund, 'maccabi'>} labels={{ child: t.child, patientId: t.patientId, parent: t.parent, phone: t.phone, institute: t.institute }} cardEnabled={cardEnabled} cardPrices={cardPrices} initialMethod={initialMethod} />}
         {confirmation ? <div className={styles.confirmation} role="status"><span className={styles.check} aria-hidden="true">✓</span><h2>{t.confirmed}</h2><p>{t.saved}</p><div className={styles.receipt}><h3>{confirmation.clinic === 'pediatrics' && visitType === 'flu' ? `${t[confirmation.clinic]} · ${t.flu}` : t[confirmation.clinic]}</h3><strong>{displayDate(confirmation.start)}</strong><b>{displayTime(confirmation.start)}</b><p>{clinic === 'pediatrics' ? t.addressPediatrics : <>{t.address} · <a href={INSTITUTE_MAP_URL} target="_blank" rel="noreferrer">{t.mapLink}</a></>}</p><small>{t.reference}</small><code dir="ltr">{confirmation.reference}</code></div>{confirmation.whatsapp === 'accepted' && <p>{t.whatsappSent}</p>}{confirmation.clinic === 'adhd' && fund === 'maccabi' && visitType === 'assessment' && moxo && moxoReferral}{confirmation.cancellationToken ? <><p>{t.keepCancel}</p><a className={styles.primary} href={`/book/cancel?lang=${language}#id=${confirmation.reference}&token=${confirmation.cancellationToken}${confirmation.clinic === 'adhd' ? '&clinic=adhd' : ''}`}>{t.cancelLink}</a></> : <p>{t.change}</p>}<a className={styles.primary} href={`${origin}/index.html?lang=${language}`}>{t.another}</a></div> : gated ? null : clinic === 'adhd' && visitType === 'assessment' && !intakeReady ? <form onSubmit={event => { event.preventDefault(); const token = extractToken(intakeLink); if (!token) { setError('invalid_intake'); return; } setError(''); setCheckedToken(token); setIntakeAttempt(value => value + 1); }}>

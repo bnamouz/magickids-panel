@@ -151,7 +151,7 @@ export default function PaymentRequest({ language, visitType, fund, labels, card
       </fieldset>
       {card && <div className={styles.cardInfo}>
         {charge !== null && cardAmount && <p><strong>{cardAmount[0]}<bdi dir="ltr">{fmt(charge)}</bdi>{cardAmount[1]}</strong></p>}
-        <p>{c.cardNoticeShort}</p>
+        <p>{c.cardNoticeShortPlain}</p>
       </div>}
       {method === 'bank' && <div className={styles.methods}><div>{p.bankAccount}: <bdi dir="ltr">{PAYMENT.bankAccount}</bdi><br />{p.beneficiary}: {labels.institute}<p className={styles.muted}>{p.transferNote}</p></div></div>}
       {method === 'bit' && <div className={styles.methods}><div>{p.bitTo}: <bdi dir="ltr">{PAYMENT.bit}</bdi><p className={styles.muted}>{p.transferNote}</p></div></div>}
