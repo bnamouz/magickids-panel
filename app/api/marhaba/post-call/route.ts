@@ -44,7 +44,8 @@ export async function POST(req: NextRequest) {
     '';
   const secret = process.env.ELEVENLABS_WEBHOOK_SECRET || '';
 
-  if (secret && !verifyHmac(rawBody, signature, secret)) {
+  // Without a configured secret nothing can be verified, so refuse rather than accept.
+  if (!secret || !verifyHmac(rawBody, signature, secret)) {
     console.warn('[marhaba/post-call] hmac verify failed');
     return NextResponse.json({ error: 'invalid_signature' }, { status: 401 });
   }

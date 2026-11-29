@@ -43,8 +43,7 @@ async function isAuthorized(req: NextRequest): Promise<boolean> {
   // 1) Vercel cron / manual with Bearer token
   const auth = req.headers.get('authorization') || '';
   if (CRON_SECRET && auth === `Bearer ${CRON_SECRET}`) return true;
-  // Vercel cron also sends this header
-  if (req.headers.get('x-vercel-cron') && CRON_SECRET) return true;
+  // The x-vercel-cron header is not proof of anything: any caller can send it.
   // 2) Admin UI (logged-in staff)
   const staff = await getCurrentStaff();
   if (staff) return true;
