@@ -21,7 +21,7 @@ export async function POST(req: NextRequest) {
     const l = limitReset.safeParse(raw);
     if (!l.success) return reply({ error: 'invalid' }, 400);
     const x = await resetCardLimits(l.data.phone, l.data.childId);
-    if (x.ok) await getSupabaseAdmin().from('audit_log').insert({ actor_id: staff.id, actor_type: 'user', action: 'adhd_card_limit_reset', entity_type: 'adhd_payment_request', entity_id: null, metadata: {} }).then(() => null, () => null);
+    if (x.ok) await getSupabaseAdmin().from('audit_log').insert({ actor_id: staff.id, actor_type: 'user', action: 'adhd_card_limit_reset', entity_type: 'adhd_payment_request', entity_id: null, metadata: { buckets: x.buckets } }).then(() => null, () => null);
     return x.ok ? reply({ ok: true }) : reply({ error: 'unavailable' }, 503);
   }
   const parsed = body.safeParse(raw);

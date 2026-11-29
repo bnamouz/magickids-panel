@@ -91,8 +91,9 @@ export async function resetCardLimits(rawPhone: string, childId: string, secret 
   const phone = normalizePhone(rawPhone);
   if (!phone || !/^[0-9]{9}$/.test(childId) || !secret || secret.length < 32) return { ok: false as const };
   const k = bucketKeys(secret, phone, childId);
-  const d = await db().from('card_ingress_hits').delete().in('bucket', [k.phone, k.child, k.pair]);
-  return d.error ? { ok: false as const } : { ok: true as const };
+  const d = await db().from('card_ingress_hits').delete().in('bucket', [k.phone, k.child, k.pair]).select('bucket');
+  // Audit: short prefixes of the cleared bucket keys (HMACs, no raw phone or ID), enough to match them to later hits.
+  return d.error ? { ok: false as const } : { ok: true as const, buckets: [k.phone, k.child, k.pair].map((b) => b.slice(0, b.indexOf(':') + 13)), cleared: (d.data ?? []).length };
 }
 
 /** Grace for a just-inserted attempt whose UPAY row is still being created by another request. */
@@ -221,18 +222,22 @@ async function fulfillInner(pay: Pick<UpayPaymentRow, 'id' | 'purpose' | 'status
   if (!r || r.payment_method !== 'card' || r.upay_payment_id !== pay.id) return { outcome: 'not_found', request: r };
   const at = now.toISOString();
   const open = ['awaiting_card', 'card_expired'];
-  if (pay.status === 'mismatch') {
-    if (open.includes(r.status)) await db().from(REQ).update({ status: 'card_review', updated_at: at }).eq('id', r.id).in('status', open).eq('upay_payment_id', pay.id);
-    return { outcome: 'review', request: { ...r, status: open.includes(r.status) ? 'card_review' : r.status } };
-  }
+  // Moves the request to card_review; 'review' only once the row is confirmed out of the open states (else retried).
+  const toReview = async (): Promise<{ outcome: FulfillOutcome; request: ReqRow | null }> => {
+    const u = await db().from(REQ).update({ status: 'card_review', updated_at: at }).eq('id', r.id).in('status', open).eq('upay_payment_id', pay.id).select('id');
+    if (u.error) return { outcome: 'error', request: r };
+    if (u.data?.length) return { outcome: 'review', request: { ...r, status: 'card_review' } };
+    const again = await db().from(REQ).select('*').eq('id', r.id).maybeSingle();
+    const cur = again.data as ReqRow | null;
+    if (again.error || !cur || open.includes(cur.status)) return { outcome: 'error', request: r };
+    return { outcome: cur.card_approved_at ? 'already_approved' : 'review', request: cur };
+  };
+  if (pay.status === 'mismatch') return open.includes(r.status) ? toReview() : { outcome: 'review', request: r };
   if (pay.status !== 'paid') return { outcome: 'not_paid', request: r };
   if (!open.includes(r.status)) return { outcome: r.card_approved_at ? 'already_approved' : 'review', request: r };
   // The amount snapshot must still match the server price for this visit, and the UPAY row's expected amount.
   const price = amountFor(r.visit_type, r.visit_type === 'assessment' && r.moxo);
-  if (price === null || r.amount_ils !== price || toAgorot(pay.expected_amount) !== price * 100) {
-    await db().from(REQ).update({ status: 'card_review', updated_at: at }).eq('id', r.id).in('status', open).eq('upay_payment_id', pay.id);
-    return { outcome: 'review', request: { ...r, status: 'card_review' } };
-  }
+  if (price === null || r.amount_ils !== price || toAgorot(pay.expected_amount) !== price * 100) return toReview();
   // Approval, outbox id and sealed link are written in one conditional update; the send can then be resumed after a crash.
   const a = await approveRequest(r, {
     from: open, actor: { id: null, type: 'system' }, action: 'adhd_payment_card_approved', match: { upay_payment_id: pay.id, payment_method: 'card' },
@@ -346,7 +351,8 @@ async function takeLease(now: Date) {
   const holder = randomUUID();
   const u = await db().from('upay_cron_leases').update({ holder, expires_at: new Date(now.getTime() + RECONCILE.leaseMs).toISOString() })
     .eq('name', 'upay-reconcile').lt('expires_at', now.toISOString()).select('name');
-  return !u.error && u.data?.length ? holder : null;
+  if (u.error) throw new Error('lease_unavailable');
+  return u.data?.length ? holder : null;
 }
 async function releaseLease(holder: string) {
   await db().from('upay_cron_leases').update({ expires_at: new Date(0).toISOString() }).eq('name', 'upay-reconcile').eq('holder', holder).then(() => null, () => null);
@@ -361,7 +367,7 @@ async function dueOpenRows(now: Date) {
     base().gt('created_at', t(3600_000)).lt('last_verify_at', t(5 * 60_000 - 1)).order('last_verify_at', { ascending: true }).limit(RECONCILE.batch),
     base().lt('created_at', t(3600_000)).lt('last_verify_at', t(3600_000 - 1)).order('last_verify_at', { ascending: true }).limit(RECONCILE.batch),
   ]);
-  if (never.error || young.error || old.error) return [] as UpayPaymentRow[];
+  if (never.error || young.error || old.error) return null;
   const seen = new Set<string>();
   // Never-checked first, then by how long ago the last check was.
   const rows = ([...(never.data ?? []), ...(young.data ?? []), ...(old.data ?? [])] as UpayPaymentRow[])
@@ -374,7 +380,7 @@ async function dueOpenRows(now: Date) {
 async function linkedOnly<T extends { id: string; target_id: string | null }>(rows: T[], now: Date) {
   if (!rows.length) return rows;
   const r = await db().from(REQ).select('id,upay_payment_id').in('upay_payment_id', rows.map((p) => p.id));
-  if (r.error) return [];
+  if (r.error) throw new Error('db');
   const ok = new Set(((r.data ?? []) as { id: string; upay_payment_id: string }[]).map((x) => `${x.id}/${x.upay_payment_id}`));
   const orphans = rows.filter((p) => !(p.target_id && ok.has(`${p.target_id}/${p.id}`))).map((p) => p.id);
   // Orphans (their attempt was dropped) are not looked up; their check time moves on so they cannot crowd out others.
@@ -402,6 +408,7 @@ export async function reconcileCardPayments(o: { now?: Date; fetchImpl?: typeof 
     // 0) Attempts whose UPAY row was created but never linked (crash between the two writes).
     const unl = await db().from(REQ).select('id').eq('payment_method', 'card').eq('status', 'awaiting_card').is('upay_payment_id', null)
       .lt('created_at', new Date(now.getTime() - LINK_GRACE_MS).toISOString()).order('created_at', { ascending: true }).limit(20);
+    if (unl.error) out.errors++;
     for (const r of (unl.data ?? []) as { id: string }[]) {
       if (!timeLeft()) { out.skipped_budget++; continue; }
       const x = await recoverUnlinked(r, now).catch(() => 'error');
@@ -413,6 +420,7 @@ export async function reconcileCardPayments(o: { now?: Date; fetchImpl?: typeof 
     const paid = await db().from(PAY).select('*').eq('purpose', 'adhd_payment').in('status', ['paid', 'mismatch']).is('target_settled_at', null)
       .gt('created_at', new Date(now.getTime() - RECONCILE.paidLookbackMs).toISOString())
       .order('settle_checked_at', { ascending: true, nullsFirst: true }).limit(RECONCILE.settleBatch);
+    if (paid.error) out.errors++;
     for (const p of (paid.data ?? []) as UpayPaymentRow[]) {
       if (!timeLeft()) { out.skipped_budget++; continue; }
       await db().from(PAY).update({ settle_checked_at: at }).eq('id', p.id).then(() => null, () => null);
@@ -425,6 +433,7 @@ export async function reconcileCardPayments(o: { now?: Date; fetchImpl?: typeof 
     const lease = new Date(now.getTime() - RECONCILE.notifyLeaseMs).toISOString();
     const pend = await db().from(REQ).select('*').eq('payment_method', 'card').eq('status', 'approved').eq('card_notify_state', 'pending').lt('card_notify_claimed_at', lease)
       .order('card_notify_claimed_at', { ascending: true }).limit(10);
+    if (pend.error) out.errors++;
     for (const r of (pend.data ?? []) as ReqRow[]) {
       if (!timeLeft()) { out.skipped_budget++; continue; }
       const claim = await db().from(REQ).update({ card_notify_claimed_at: at }).eq('id', r.id).eq('card_notify_state', 'pending').eq('card_notify_claimed_at', r.card_notify_claimed_at as string).select('id');
@@ -435,7 +444,9 @@ export async function reconcileCardPayments(o: { now?: Date; fetchImpl?: typeof 
     }
 
     // 3) Unpaid card payments that are due for a check (selected in the database), correctly linked only.
-    const due = await linkedOnly(await dueOpenRows(now), now);
+    const dueRaw = await dueOpenRows(now);
+    if (!dueRaw) out.errors++;
+    const due = await linkedOnly(dueRaw ?? [], now).catch(() => { out.errors++; return [] as UpayPaymentRow[]; });
     for (const p of due) {
       if (!timeLeft()) { out.skipped_budget++; continue; }
       out.checked++;
@@ -453,6 +464,7 @@ export async function reconcileCardPayments(o: { now?: Date; fetchImpl?: typeof 
     const cutoff = new Date(now.getTime() - CARD_ATTEMPT_TTL_MS).toISOString();
     const old = await db().from(REQ).select('id,upay_payment_id').eq('payment_method', 'card').eq('status', 'awaiting_card').lt('created_at', cutoff)
       .not('upay_payment_id', 'is', null).order('created_at', { ascending: true }).limit(100);
+    if (old.error) out.errors++;
     const oldRows = (old.data ?? []) as { id: string; upay_payment_id: string }[];
     if (oldRows.length) {
       const pays = await db().from(PAY).select('*').in('id', oldRows.map((x) => x.upay_payment_id));

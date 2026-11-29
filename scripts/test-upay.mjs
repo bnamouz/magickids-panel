@@ -359,15 +359,16 @@ test('card create limits: ingress budget before any read or write, per IP, phone
   for (let i=0;i<4;i++) await card.createCardCheckout(input({childId:String(320000000+i),phone:'+972502220001'}),ctx());
   await assert.rejects(()=>card.createCardCheckout(input({childId:'320000009',phone:'+972502220001'}),ctx()),(e)=>e.code==='rate_limited');
   assert.equal(await rowsFor("phone='+972502220001'"),4);
+  // Staff recovery clears that parent's phone/child buckets (not IP/global); the same phone format variants map to one bucket.
+  const reset=await card.resetCardLimits('050-2220001','320000009',SECRET); assert.equal(reset.ok,true); assert.ok(reset.cleared>=2);
+  assert.equal(reset.buckets.length,3); assert.ok(reset.buckets.every((b)=>/^[a-z]+:[0-9a-f]{12}$/.test(b))); assert.equal(JSON.stringify(reset).includes('2220001'),false);
+  await card.createCardCheckout(input({childId:'320000009',phone:'+972502220001'}),ctx());
   // One child, varying phones: the child budget stops it.
   await clearIngress();
   for (let i=0;i<4;i++) await card.createCardCheckout(input({childId:'330000000',phone:`+97250333000${i}`}),ctx());
   await assert.rejects(()=>card.createCardCheckout(input({childId:'330000000',phone:'+972503330099'}),ctx()),(e)=>e.code==='rate_limited');
   // Refused requests write no rows and do not spend the global budget.
   const g=(await pg.query("select coalesce(sum(hits),0)::int n from card_ingress_hits where bucket='global'")).rows[0].n; assert.equal(g,4); // child section: 4 accepted, the refused one stopped before 'global'
-  // Staff recovery clears that parent's phone/child buckets (not IP/global); the same phone format variants map to one bucket.
-  assert.deepEqual(await card.resetCardLimits('050-2220001','320000009',SECRET),{ok:true});
-  await card.createCardCheckout(input({childId:'320000009',phone:'+972502220001'}),ctx());
   // Global hourly budget (100) across distinct IPs/parents.
   await clearIngress();
   await pg.query("insert into card_ingress_hits(bucket,window_s,window_start,hits) values('global',3600,to_timestamp(floor(extract(epoch from now())/3600)*3600),100)");
@@ -578,6 +579,24 @@ test('approval WhatsApp crash recovery: same outbox id and link, no resend after
     assert.equal((await card.loadCardDetails([r.id]))[r.id].whatsapp,'failed');
   } finally { crash=null; notifyResult='accepted'; }
   await assert.rejects(()=>pg.query("update adhd_payment_requests set card_notify_token='v1.x' where card_notify_state='accepted' and payment_method='card'"));
+});
+
+test('card_review write failure is retried, not settled; lease and query errors are reported', async () => {
+  await clearIngress();
+  await pg.exec("create function block_review() returns trigger language plpgsql as $$ begin if new.status='card_review' and new.child_id='390000001' then raise exception 'blocked'; end if; return new; end $$; create trigger block_review before update on adhd_payment_requests for each row execute function block_review();");
+  const a=await card.createCardCheckout(input({childId:'390000001',phone:'+972503900001'}),ctx());
+  upayTx.push(paidTx(a.reference,{amount:'7'}));
+  try {
+    await returnHit(a.reference);
+    assert.equal((await reqRow(a.reference)).status,'awaiting_card'); assert.equal((await get(a.reference)).target_settled_at,null);
+  } finally { await pg.exec('drop trigger block_review on adhd_payment_requests; drop function block_review();'); }
+  const out=await card.reconcileCardPayments(); assert.ok(out.review>=1);
+  assert.equal((await reqRow(a.reference)).status,'card_review'); assert.ok((await get(a.reference)).target_settled_at);
+  await pg.exec('alter table upay_cron_leases rename to upay_cron_leases_x');
+  try { await assert.rejects(()=>card.reconcileCardPayments(),/lease_unavailable/); } finally { await pg.exec('alter table upay_cron_leases_x rename to upay_cron_leases'); }
+  await pg.exec('alter table card_ingress_hits rename to card_ingress_hits_x');
+  try { const o=await card.reconcileCardPayments(); assert.equal(o.locked,false); } finally { await pg.exec('alter table card_ingress_hits_x rename to card_ingress_hits'); }
+  const route=fs.readFileSync('app/api/cron/upay-reconcile/route.ts','utf8'); assert.match(route,/out\.errors > 0 \? 502 : 200/);
 });
 
 test('unlinked attempts and the run lease: linked or dropped by the reconciler; one run at a time', async () => {
