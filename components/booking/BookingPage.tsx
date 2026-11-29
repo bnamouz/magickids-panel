@@ -9,7 +9,7 @@ import { localParts, TIME_ZONE, type Clinic } from '@/lib/booking/schedule';
 import styles from './booking.module.css';
 import WorkdayRequest from './WorkdayRequest';
 import DoctorRequest from './DoctorRequest';
-import PaymentRequest from './PaymentRequest';
+import PaymentRequest, { type CardPrices } from './PaymentRequest';
 import { paymentCopy } from '@/lib/booking/payment-copy';
 import { FUNDS, type Fund } from '@/lib/booking/payments';
 
@@ -24,7 +24,7 @@ function extractToken(value: string) {
     return url.pathname.match(/^\/questionnaire\/parent\/([0-9a-f-]{36}|[0-9a-f]{48})\/?$/i)?.[1] ?? '';
   } catch { return ''; }
 }
-export default function BookingPage({ clinic, initialLanguage }: { clinic: Clinic; initialLanguage: BookingLanguage }) {
+export default function BookingPage({ clinic, initialLanguage, cardEnabled = false, cardPrices }: { clinic: Clinic; initialLanguage: BookingLanguage; cardEnabled?: boolean; cardPrices?: CardPrices | null }) {
   const [language, setLanguage] = useState(initialLanguage);
   const t = bookingCopy[language];
   const p = paymentCopy[language];
@@ -34,6 +34,7 @@ export default function BookingPage({ clinic, initialLanguage }: { clinic: Clini
   const [payToken, setPayToken] = useState('');
   const [payReady, setPayReady] = useState(false);
   const [payError, setPayError] = useState('');
+  const [initialMethod, setInitialMethod] = useState<'card' | 'bank' | null>(null);
   const locale = bookingLocale(language);
   const [visitType, setVisitType] = useState<'assessment' | 'followup' | 'flu'>('assessment');
   const [slots, setSlots] = useState<string[]>([]);
@@ -75,7 +76,14 @@ export default function BookingPage({ clinic, initialLanguage }: { clinic: Clini
   }, [clinic, visitType, checkedToken, intakeAttempt]);
   useEffect(() => { const controller = new AbortController(); void load(controller.signal); return () => controller.abort(); }, [load]);
   useEffect(() => {
-    if (clinic === 'adhd' && new URLSearchParams(window.location.search).get('visitType') === 'followup') setVisitType('followup');
+    if (clinic === 'adhd') {
+      const params = new URLSearchParams(window.location.search);
+      const method = params.get('method');
+      if (method === 'card' || method === 'bank') {
+        if (params.get('visitType') === 'followup') setVisitType('followup');
+        setInitialMethod(method);
+      }
+    }
     if (clinic === 'pediatrics' && new URLSearchParams(window.location.search).get('visit') === 'flu') setVisitType('flu');
     const hash = new URLSearchParams(window.location.hash.slice(1));
     const pay = hash.get('pay');
@@ -184,7 +192,7 @@ export default function BookingPage({ clinic, initialLanguage }: { clinic: Clini
             </div>}
           </>}
         </div>}
-        {!confirmation && needsPayment && <PaymentRequest key={`${fund}-${visitType}`} language={language} visitType={visitType === 'flu' ? 'assessment' : visitType} fund={fund as Exclude<Fund, 'maccabi'>} labels={{ child: t.child, patientId: t.patientId, parent: t.parent, phone: t.phone, institute: t.institute }} />}
+        {!confirmation && needsPayment && <PaymentRequest key={`${fund}-${visitType}`} language={language} visitType={visitType === 'flu' ? 'assessment' : visitType} fund={fund as Exclude<Fund, 'maccabi'>} labels={{ child: t.child, patientId: t.patientId, parent: t.parent, phone: t.phone, institute: t.institute }} cardEnabled={cardEnabled} cardPrices={cardPrices} initialMethod={initialMethod} />}
         {confirmation ? <div className={styles.confirmation} role="status"><span className={styles.check} aria-hidden="true">✓</span><h2>{t.confirmed}</h2><p>{t.saved}</p><div className={styles.receipt}><h3>{confirmation.clinic === 'pediatrics' && visitType === 'flu' ? `${t[confirmation.clinic]} · ${t.flu}` : t[confirmation.clinic]}</h3><strong>{displayDate(confirmation.start)}</strong><b>{displayTime(confirmation.start)}</b><p>{clinic === 'pediatrics' ? t.addressPediatrics : <>{t.address} · <a href={INSTITUTE_MAP_URL} target="_blank" rel="noreferrer">{t.mapLink}</a></>}</p><small>{t.reference}</small><code dir="ltr">{confirmation.reference}</code></div>{confirmation.whatsapp === 'accepted' && <p>{t.whatsappSent}</p>}{confirmation.clinic === 'adhd' && fund === 'maccabi' && visitType === 'assessment' && moxo && moxoReferral}{confirmation.cancellationToken ? <><p>{t.keepCancel}</p><a className={styles.primary} href={`/book/cancel?lang=${language}#id=${confirmation.reference}&token=${confirmation.cancellationToken}${confirmation.clinic === 'adhd' ? '&clinic=adhd' : ''}`}>{t.cancelLink}</a></> : <p>{t.change}</p>}<a className={styles.primary} href={`${origin}/index.html?lang=${language}`}>{t.another}</a></div> : gated ? null : clinic === 'adhd' && visitType === 'assessment' && !intakeReady ? <form onSubmit={event => { event.preventDefault(); const token = extractToken(intakeLink); if (!token) { setError('invalid_intake'); return; } setError(''); setCheckedToken(token); setIntakeAttempt(value => value + 1); }}>
           <div className={styles.intake}>
             <div className={styles.newFileAction}>

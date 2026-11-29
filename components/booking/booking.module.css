@@ -24,3 +24,22 @@
 .intake .newFileAction a:hover,.intake .newFileAction a:focus-visible{text-decoration:underline}
 .renewLink{margin:14px 0 0;padding:12px 16px;border:1px solid #b8d0c5;border-radius:14px;background:#fff;font-size:16px;line-height:1.5}.renewLink a{color:var(--teal);font-weight:800;text-decoration:underline;text-underline-offset:3px}
 .referralNote{margin:12px 0;padding:12px 14px;border:1px solid #d9a521;border-radius:12px;background:#fff8e1;color:#4a3500;font-size:15px;font-weight:600;line-height:1.6;text-align:start}.referralNote a{display:block;margin-top:8px;color:var(--teal);font-weight:800;text-decoration:underline;text-underline-offset:3px}
+
+.payChoices{margin:0;padding:0;border:0;min-width:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.payChoices label{display:flex;align-items:center;gap:8px;min-width:0;min-height:48px;padding:10px;border:1px solid #b8d0c5;border-radius:12px;background:#fff;font-size:14px;font-weight:700;line-height:1.35;cursor:pointer}
+.payChoices label:has(:checked){background:var(--mint);border-color:var(--teal);color:var(--teal);box-shadow:inset 0 0 0 1px var(--teal)}
+.payChoices label:has(:focus-visible){outline:3px solid #b47b08;outline-offset:2px}
+.payChoices input{width:17px;height:17px;flex:none;accent-color:var(--teal)}
+.payChoices label span{overflow-wrap:anywhere}
+.cardInfo{margin-top:12px;padding:11px 14px;border-radius:12px;background:#f0f6f2;font-size:14px;overflow-wrap:anywhere}
+.paymentIntakeLink{font-weight:700;text-decoration:underline;text-underline-offset:3px}
+.cardStatus{max-width:580px;margin:0 auto;padding:clamp(36px,8vh,80px) 16px}
+.cardStatus h1{margin:18px 0 8px;font-size:clamp(24px,5.5vw,34px);font-weight:800;line-height:1.35}
+.cardStatus .confirmation{padding:0;overflow-wrap:anywhere}
+.cardStatus .confirmation>p{margin-top:12px}
+.cardStatus .confirmation a:not(.primary){color:var(--teal);font-weight:700;text-decoration:underline;text-underline-offset:3px}
+.cardStatus .check[data-tone="warn"]{background:#fff4d7;color:#714b00}
+.cardStatus .check[data-tone="error"]{background:#fff1ed;color:#8a2e21}
+.statusActions{display:grid;gap:12px;justify-items:center;margin-top:16px}
+.statusActions .primary{margin:0}
+@media(max-width:520px){.payChoices{grid-template-columns:1fr}.payChoices label{padding-inline:12px}}
