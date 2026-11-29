@@ -1,9 +1,12 @@
 import { NextResponse } from 'next/server';
 import { testConnection } from '@/lib/google-calendar';
+import { getCurrentStaff } from '@/lib/admin/auth';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
+  // The middleware only proves that someone is signed in; this proves it is clinic staff.
+  if (!(await getCurrentStaff())) return NextResponse.json({ error: 'unauthorized' }, { status: 401 });
   const hasJson = !!process.env.GOOGLE_SERVICE_ACCOUNT_JSON;
   const hasCalId = !!process.env.GOOGLE_CALENDAR_ID;
 

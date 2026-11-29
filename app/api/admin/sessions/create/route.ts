@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseAdmin } from '@/lib/supabase';
+import { getCurrentStaff } from '@/lib/admin/auth';
 import { randomBytes } from 'crypto';
 import { isValidIsraeliId, normalizeIsraeliId } from '@/lib/israeli-id';
 
@@ -11,6 +12,8 @@ function generateToken(): string {
 
 export async function POST(req: NextRequest) {
   try {
+    // The middleware only proves that someone is signed in; this proves it is clinic staff.
+    if (!(await getCurrentStaff())) return NextResponse.json({ ok: false, error: 'unauthorized' }, { status: 401 });
     const body = await req.json();
 
     // Validate required fields

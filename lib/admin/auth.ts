@@ -66,11 +66,26 @@ export async function getCurrentStaff(): Promise<StaffUser | null> {
   const { data: staff } = await admin
     .from('staff_users')
     .select('id, email, full_name, role, is_active')
-    .ilike('email', user.email)
+    .ilike('email', escapeLikePattern(user.email))
     .maybeSingle();
 
-  if (!staff || !staff.is_active) return null;
+  if (!staff || !staff.is_active || !sameEmail(staff.email, user.email)) return null;
   return staff as StaffUser;
+}
+
+/**
+ * `ilike` is only used for case-insensitive matching, but it also treats `_`, `%`
+ * and (through PostgREST) `*` as wildcards, so `a_b@x.com` would match `a.b@x.com`.
+ * Escape what can be escaped and always confirm the match with `sameEmail`.
+ */
+export function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, '\\$&');
+}
+
+/** Exact email comparison, ignoring case and surrounding whitespace. */
+export function sameEmail(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false;
+  return a.trim().toLowerCase() === b.trim().toLowerCase();
 }
 
 /** Require staff or throw. Used at page-level. */
