@@ -101,7 +101,7 @@ export const paymentCopy: Record<BookingLanguage, {
 export const cardPaymentCopy = {
   he: {
     cardDetailsTitle: 'פרטי הילד/ה וההורה',
-    cardNoticeShort: 'משלמים בדף התשלום המאובטח של UPAY, ולאחר אישור התשלום יישלח אליכם בוואטסאפ קישור אישי לבחירת מועד.',
+    cardNoticeShortPlain: 'משלמים בדף התשלום של UPAY, ולאחר אישור התשלום יישלח אליכם בוואטסאפ קישור אישי לבחירת מועד.',
     card: 'כרטיס אשראי',
     cardPaidIntro: 'מטופלי כללית, מאוחדת, לאומית ופרטי משלמים לפני הביקור. אפשר לשלם בכרטיס אשראי, או בהעברה בנקאית או בביט ואז להעלות כאן את האסמכתה. לאחר אישור התשלום נשלח לכם בוואטסאפ קישור אישי לבחירת מועד.',
     cardChooseMethod: 'איך תרצו לשלם?',
@@ -132,7 +132,7 @@ export const cardPaymentCopy = {
   },
   ar: {
     cardDetailsTitle: 'تفاصيل الطفل/ة وولي الأمر',
-    cardNoticeShort: 'تدفعون في صفحة الدفع الآمنة الخاصة بـ UPAY، وبعد تأكيد الدفع يُرسل إليكم عبر واتساب رابط شخصي لاختيار الموعد.',
+    cardNoticeShortPlain: 'تدفعون في صفحة الدفع الخاصة بـ UPAY، وبعد تأكيد الدفع يُرسل إليكم عبر واتساب رابط شخصي لاختيار الموعد.',
     card: 'بطاقة ائتمان',
     cardPaidIntro: 'مؤمَّنو كلاليت ومئوحيدت ولئوميت والخاص يدفعون قبل الزيارة. يمكنكم الدفع ببطاقة الائتمان، أو بتحويل بنكي أو Bit (بيت) ثم رفع إثبات الدفع هنا. بعد تأكيد الدفع نرسل لكم عبر واتساب رابطًا شخصيًا لاختيار الموعد.',
     cardChooseMethod: 'كيف تودّون الدفع؟',
@@ -163,7 +163,7 @@ export const cardPaymentCopy = {
   },
   en: {
     cardDetailsTitle: 'Child and parent details',
-    cardNoticeShort: "You pay on UPAY's secure payment page, and once the payment is approved, a personal WhatsApp link to choose a time is sent to you.",
+    cardNoticeShortPlain: "You pay on UPAY's payment page, and once the payment is approved, a personal WhatsApp link to choose a time is sent to you.",
     card: 'Credit card',
     cardPaidIntro: 'Clalit, Meuhedet, Leumit and private patients pay before the visit. You can pay by credit card, or by bank transfer or Bit and then upload the payment confirmation here. Once the payment is approved we will send you a personal WhatsApp link to choose a time.',
     cardChooseMethod: 'How would you like to pay?',
@@ -202,8 +202,25 @@ export const cardAdminLabels = {
   adminRecheck: 'בדיקה חוזרת של התשלום',
   adminAwaitingCard: 'ממתין לתשלום בכרטיס',
   adminUnpaid: 'לא שולם',
+  adminLinkExpired: 'אושר · הקישור פג תוקף',
+  adminLinkExpiredHelp: 'הקישור האישי של ההורה אינו בתוקף עוד. כדי שההורה יוכל לקבוע תור, השתמשו ב״שליחת קישור חדש״.',
   adminRecheckBusy: 'בודקים מול UPAY…',
   adminRecheckPaid: 'התשלום אומת והבקשה אושרה.',
   adminRecheckStill: 'עדיין אין מ־UPAY אישור על התשלום.',
   adminRecheckFailed: 'לא ניתן לבדוק מול UPAY כרגע. נסו שוב מאוחר יותר.',
 };
+
+export const paymentLinkExpiredCopy = {
+  he: {
+    open: 'הקישור האישי לקביעת התור אינו בתוקף עוד. לקבלת קישור חדש פנו למזכירות בוואטסאפ 054-402-0043.',
+    submit: 'הקישור האישי אינו בתוקף עוד, ולכן התור לא נקבע. לקבלת קישור חדש פנו למזכירות בוואטסאפ 054-402-0043.',
+  },
+  ar: {
+    open: 'الرابط الشخصي لتحديد الموعد لم يعد صالحًا. للحصول على رابط جديد تواصلوا مع السكرتارية عبر واتساب 054-402-0043.',
+    submit: 'الرابط الشخصي لم يعد صالحًا، لذلك لم يتم تحديد الموعد. للحصول على رابط جديد تواصلوا مع السكرتارية عبر واتساب 054-402-0043.',
+  },
+  en: {
+    open: 'This personal booking link is no longer valid. To get a new one, contact the secretary on WhatsApp at 054-402-0043.',
+    submit: 'This personal link is no longer valid, so the appointment was not booked. To get a new link, contact the secretary on WhatsApp at 054-402-0043.',
+  },
+} satisfies Record<BookingLanguage, { open: string; submit: string }>;
