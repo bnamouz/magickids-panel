@@ -7,7 +7,7 @@ import { getPediatricsCalendarId } from '@/lib/pediatrics-calendar';
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { fundLines } from './fund-lines';
 import { eventTitle } from '@/lib/calendar-title';
-import { isBookingToken, tokenHash } from './payment-tokens';
+import { isBookingToken, tokenExpired, tokenHash } from './payment-tokens';
 import { candidateSlots, leadMinutesFor, durationFor, freeSlots, overlaps, parseFreeBusy, TIME_ZONE, type Clinic, type VisitType } from './schedule';
 import { loadOverrides } from './overrides';
 import { addressFor, INSTITUTE_MAP_URL } from '@/lib/addresses';
@@ -144,11 +144,13 @@ export async function book(clinic: Clinic, body: BookingBody, clientIp: string, 
   let payment: { id: string; status: string } | null = null;
   if (clinic === 'adhd' && body.fund && body.fund !== 'maccabi') {
     if (!isBookingToken(body.payToken)) throw new BookingError('payment_required', 402);
-    const pr = await db.from('adhd_payment_requests').select('id,status,visit_type,booking_id').eq('booking_token_hash', tokenHash(body.payToken)).maybeSingle();
+    const pr = await db.from('adhd_payment_requests').select('id,status,visit_type,booking_id,booking_token_expires_at').eq('booking_token_hash', tokenHash(body.payToken)).maybeSingle();
     if (pr.error) throw new BookingError('unavailable');
     if (!pr.data || pr.data.visit_type !== visitType) throw new BookingError('invalid_payment', 403);
     if (pr.data.status === 'booked' && pr.data.booking_id !== body.requestId) throw new BookingError('payment_used', 409);
     if (pr.data.status !== 'approved' && pr.data.status !== 'booked') throw new BookingError('invalid_payment', 403);
+    // An approved link past its 14 days no longer books (staff send a new one); a booked retry of the same request still completes.
+    if (pr.data.status === 'approved' && tokenExpired(pr.data.booking_token_expires_at)) throw new BookingError('payment_expired', 410);
     payment = pr.data;
   }
   const intake = clinic === 'adhd' && visitType === 'assessment' ? await checkIntake(body.parentToken ?? '', prior ? eventId : undefined) : null;

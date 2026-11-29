@@ -36,6 +36,8 @@ export function normalizePhone(p: string | null | undefined) {
 export async function fetchLeads(f: LeadFilters, limit = 400): Promise<{ rows: Lead[]; total: number }> {
   const db = getSupabaseAdmin();
   let q = db.from('leads_feed').select('*', { count: 'exact' }).order('created_at', { ascending: false }).limit(limit);
+  // Unfinished card-payment attempts (no payment yet) are not leads.
+  q = q.not('status', 'in', '(awaiting_card,card_expired)');
   if (f.source) q = q.eq('source', f.source);
   if (f.days) q = q.gt('created_at', new Date(Date.now() - f.days * 864e5).toISOString());
   if (f.q) {
