@@ -10,7 +10,7 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { amountFor } from '@/lib/booking/payments';
-import { approveRequest } from '@/lib/booking/adhd-approval';
+import { approveRequest, resumeApprovalNotice } from '@/lib/booking/adhd-approval';
 import { isPaymentReference, toAgorot, upayConfig } from '@/lib/payments/upay';
 import { createPayment, hostedForm, verifyPayment, type UpayPaymentRow, type VerifyOutcome } from '@/lib/payments/upay-service';
 
@@ -35,11 +35,14 @@ export function adhdCardClientConfig(env: Env = process.env) {
 export const ADMIN_HIDDEN_STATUSES = ['uploading', 'awaiting_card', 'card_expired'] as const;
 /** An unpaid card attempt expires after a day (it then stays hidden; a late payment is still approved). */
 export const CARD_ATTEMPT_TTL_MS = 24 * 3600_000;
-/** A repeated submit of the same parent+child+visit within this window gets the same checkout back. */
-export const CARD_REUSE_WINDOW_MS = 30 * 60_000;
-/** Server-side budgets for creating card attempts (counted after the insert, so concurrent requests cannot overshoot). */
+/**
+ * Ingress budget for the public create endpoint, taken atomically (card_ingress_take) before any checkout is read or
+ * written, and counted per incoming request (also reused and refused ones). Fixed windows, so a blocked caller waits at
+ * most one window (the cooldown is bounded); staff can clear a parent's phone/child buckets (resetCardLimits).
+ * Tunable policy: [bucket kind, window seconds, max requests].
+ */
 export const CARD_LIMITS = {
-  ipPer10Min: 5, ipPerDay: 20, pairPerHour: 3, pairPerDay: 5, globalPerHour: 100,
+  ipPer10Min: 5, ipPerDay: 20, phonePerHour: 4, phonePerDay: 8, childPerHour: 4, childPerDay: 8, pairPerHour: 3, pairPerDay: 6, globalPerHour: 100,
 } as const;
 
 export const CARD_DESCRIPTION: Record<'assessment' | 'assessmentMoxo' | 'followup', string> = {
@@ -61,73 +64,142 @@ const hmac = (secret: string, v: string) => createHmac('sha256', secret).update(
 const upayLang = (l: string) => (l === 'en' ? 'EN' : 'HE') as 'HE' | 'EN';
 const descriptionFor = (visitType: string, moxo: boolean) => CARD_DESCRIPTION[visitType === 'followup' ? 'followup' : moxo ? 'assessmentMoxo' : 'assessment'];
 
-async function countCard(filter: { col?: string; val?: string; sinceMs: number; now: Date }) {
-  let q = db().from(REQ).select('id', { count: 'exact', head: true }).eq('payment_method', 'card').gt('created_at', new Date(filter.now.getTime() - filter.sinceMs).toISOString());
-  if (filter.col && filter.val) q = q.eq(filter.col, filter.val);
-  const r = await q;
+/** Normalised E.164 phone (same rules as the proof route); null when invalid. */
+export function normalizePhone(raw: string) {
+  const digits = raw.replace(/\D/g, '');
+  const phone = raw.trim().startsWith('+') ? `+${digits}` : digits.startsWith('0') ? `+972${digits.slice(1)}` : `+${digits}`;
+  return /^\+[1-9]\d{6,14}$/.test(phone) ? phone : null;
+}
+const bucketKeys = (secret: string, phone: string, childId: string) => ({
+  phone: `phone:${hmac(secret, `card-phone:${phone}`)}`, child: `child:${hmac(secret, `card-child:${childId}`)}`, pair: `pair:${hmac(secret, `card-pair:${phone}:${childId}`)}`,
+});
+
+async function takeIngress(ipHash: string, k: ReturnType<typeof bucketKeys>) {
+  const L = CARD_LIMITS;
+  const rows: [string, number, number][] = [
+    [`ip:${ipHash}`, 600, L.ipPer10Min], [`ip:${ipHash}`, 86400, L.ipPerDay],
+    [k.pair, 3600, L.pairPerHour], [k.pair, 86400, L.pairPerDay], [k.phone, 3600, L.phonePerHour], [k.phone, 86400, L.phonePerDay],
+    [k.child, 3600, L.childPerHour], [k.child, 86400, L.childPerDay], ['global', 3600, L.globalPerHour],
+  ];
+  const r = await db().rpc('card_ingress_take', { p_buckets: rows.map((x) => x[0]), p_windows: rows.map((x) => x[1]), p_limits: rows.map((x) => x[2]) });
   if (r.error) throw new CardError('unavailable', 503);
-  return r.count ?? 0;
+  if (r.data) throw new CardError('rate_limited', 429);
 }
 
-/** Creates (or hands back) a card checkout. Amount, description and target always come from the server. */
+/** Staff recovery: clears the phone, child and phone+child buckets of one parent (not the IP or global ones). */
+export async function resetCardLimits(rawPhone: string, childId: string, secret = process.env.BOOKING_HASH_SECRET) {
+  const phone = normalizePhone(rawPhone);
+  if (!phone || !/^[0-9]{9}$/.test(childId) || !secret || secret.length < 32) return { ok: false as const };
+  const k = bucketKeys(secret, phone, childId);
+  const d = await db().from('card_ingress_hits').delete().in('bucket', [k.phone, k.child, k.pair]);
+  return d.error ? { ok: false as const } : { ok: true as const };
+}
+
+/** Grace for a just-inserted attempt whose UPAY row is still being created by another request. */
+const LINK_GRACE_MS = 2 * 60_000;
+
+/**
+ * Creates (or hands back) a card checkout. Amount, description and target always come from the server.
+ * At most one unpaid attempt per phone+child exists (unique index), so concurrent submits converge on one checkout.
+ */
 export async function createCardCheckout(b: CardInput, ctx: { ip: string; baseUrl: string; secret: string; now?: Date }) {
   if (!parentCardEnabled()) throw new CardError('card_unavailable', 409);
   const now = ctx.now ?? new Date();
   const moxo = b.visitType === 'assessment' && b.moxo;
   const amount = amountFor(b.visitType, moxo);
   if (amount === null || !Number.isInteger(amount) || amount <= 0) throw new CardError('card_unavailable', 409);
+  const phone = normalizePhone(b.phone);
+  if (!phone) throw new CardError('invalid_body', 400);
   const ipHash = hmac(ctx.secret, `card-ip:${ctx.ip || 'unknown'}`);
-  const pairHash = hmac(ctx.secret, `card-pair:${b.phone}:${b.childId}`);
+  const keys = bucketKeys(ctx.secret, phone, b.childId);
+  const pairHash = keys.pair.slice(5);
   const description = descriptionFor(b.visitType, moxo);
+  await takeIngress(ipHash, keys);
 
-  // Same parent + child + visit within the reuse window and still unpaid: the same checkout, no new rows.
-  const prev = await db().from(REQ).select('id,upay_payment_id,fund,amount_ils,language').eq('payment_method', 'card').eq('status', 'awaiting_card')
-    .eq('card_pair_hash', pairHash).eq('visit_type', b.visitType).eq('moxo', moxo).eq('fund', b.fund)
-    .gt('created_at', new Date(now.getTime() - CARD_REUSE_WINDOW_MS).toISOString()).not('upay_payment_id', 'is', null)
-    .order('created_at', { ascending: false }).limit(1);
-  if (prev.error) throw new CardError('unavailable', 503);
-  const p = prev.data?.[0];
-  if (p && p.amount_ils === amount) {
-    const pay = await db().from(PAY).select('reference,status,expected_amount,purpose,target_id').eq('id', p.upay_payment_id).maybeSingle();
-    if (pay.data && pay.data.purpose === 'adhd_payment' && pay.data.target_id === p.id && ['created', 'failed'].includes(pay.data.status) && toAgorot(pay.data.expected_amount) === amount * 100) {
-      const f = hostedForm({ reference: pay.data.reference, amount, description, baseUrl: ctx.baseUrl, lang: upayLang(b.language) });
-      return { action: f.action, fields: f.fields, reference: pay.data.reference as string, reused: true };
+  for (let round = 0; round < 3; round++) {
+    const prev = await db().from(REQ).select('id,upay_payment_id,fund,visit_type,moxo,amount_ils,created_at').eq('status', 'awaiting_card').eq('card_pair_hash', pairHash).limit(1);
+    if (prev.error) throw new CardError('unavailable', 503);
+    const p = prev.data?.[0] as { id: string; upay_payment_id: string | null; fund: string; visit_type: string; moxo: boolean; amount_ils: number | null; created_at: string } | undefined;
+    if (p) {
+      if (!p.upay_payment_id) {
+        // Another request is still creating its UPAY row; an attempt left unlinked past the grace is recovered or dropped.
+        if (now.getTime() - new Date(p.created_at).getTime() < LINK_GRACE_MS) throw new CardError('unavailable', 503);
+        await recoverUnlinked({ id: p.id }, now);
+        continue;
+      }
+      const pay = await db().from(PAY).select('*').eq('id', p.upay_payment_id).maybeSingle();
+      if (pay.error || !pay.data) throw new CardError('unavailable', 503);
+      const row = pay.data as UpayPaymentRow;
+      if (row.status === 'paid' || row.status === 'mismatch') { await fulfillCardPayment(row, now); continue; }
+      const same = p.visit_type === b.visitType && p.moxo === moxo && p.fund === b.fund && p.amount_ils === amount;
+      if (same && row.purpose === 'adhd_payment' && row.target_id === p.id && toAgorot(row.expected_amount) === amount * 100) {
+        const f = hostedForm({ reference: row.reference, amount, description, baseUrl: ctx.baseUrl, lang: upayLang(b.language) });
+        return { action: f.action, fields: f.fields, reference: row.reference, reused: true };
+      }
+      // A different visit / fund / price: the old attempt is retired (a late payment for it is still approved).
+      await db().from(REQ).update({ status: 'card_expired', updated_at: now.toISOString() }).eq('id', p.id).eq('status', 'awaiting_card');
+      continue;
     }
+    const id = randomUUID();
+    const ins = await db().from(REQ).insert({
+      id, visit_type: b.visitType, fund: b.fund, moxo, amount_ils: amount, payment_method: 'card', child_name: b.childName, child_id: b.childId,
+      parent_name: b.parentName, phone, language: b.language, proof_path: null, proof_type: null, status: 'awaiting_card', ip_hash: ipHash, card_pair_hash: pairHash,
+    });
+    if (ins.error?.code === '23505') continue; // a concurrent submit won; take its checkout
+    if (ins.error) throw new CardError('unavailable', 503);
+    let c: Awaited<ReturnType<typeof createPayment>>;
+    try {
+      c = await createPayment({ purpose: 'adhd_payment', amount, description, targetId: id, createdBy: null, baseUrl: ctx.baseUrl, lang: upayLang(b.language) });
+    } catch (e) {
+      await db().from(REQ).delete().eq('id', id).eq('status', 'awaiting_card').is('upay_payment_id', null).then(() => null, () => null);
+      const nc = e instanceof Error && e.message === 'not_configured';
+      throw new CardError(nc ? 'card_unavailable' : 'unavailable', nc ? 409 : 503);
+    }
+    for (let i = 0; i < 2; i++) {
+      const link = await db().from(REQ).update({ upay_payment_id: c.row.id, updated_at: now.toISOString() }).eq('id', id).eq('status', 'awaiting_card').is('upay_payment_id', null).select('id');
+      if (!link.error && link.data?.length) return { action: c.action, fields: c.fields, reference: c.row.reference, reused: false };
+    }
+    // The UPAY row exists but the link did not stick: the reconciler links it (or drops the attempt); the parent retries.
+    throw new CardError('unavailable', 503);
   }
+  throw new CardError('unavailable', 503);
+}
 
-  const id = randomUUID();
-  const ins = await db().from(REQ).insert({
-    id, visit_type: b.visitType, fund: b.fund, moxo, amount_ils: amount, payment_method: 'card', child_name: b.childName, child_id: b.childId,
-    parent_name: b.parentName, phone: b.phone, language: b.language, proof_path: null, proof_type: null, status: 'awaiting_card', ip_hash: ipHash, card_pair_hash: pairHash,
-  });
-  if (ins.error) throw new CardError('unavailable', 503);
-  const drop = async () => { await db().from(REQ).delete().eq('id', id).eq('status', 'awaiting_card').is('upay_payment_id', null); };
-  try {
-    // Counted after our own insert: two concurrent requests both see each other, so the budget cannot be overshot.
-    const over = (await countCard({ col: 'ip_hash', val: ipHash, sinceMs: 10 * 60_000, now })) > CARD_LIMITS.ipPer10Min
-      || (await countCard({ col: 'ip_hash', val: ipHash, sinceMs: 864e5, now })) > CARD_LIMITS.ipPerDay
-      || (await countCard({ col: 'card_pair_hash', val: pairHash, sinceMs: 3600_000, now })) > CARD_LIMITS.pairPerHour
-      || (await countCard({ col: 'card_pair_hash', val: pairHash, sinceMs: 864e5, now })) > CARD_LIMITS.pairPerDay
-      || (await countCard({ sinceMs: 3600_000, now })) > CARD_LIMITS.globalPerHour;
-    if (over) { await drop(); throw new CardError('rate_limited', 429); }
-    const c = await createPayment({ purpose: 'adhd_payment', amount, description, targetId: id, createdBy: null, baseUrl: ctx.baseUrl, lang: upayLang(b.language) });
-    const link = await db().from(REQ).update({ upay_payment_id: c.row.id, updated_at: now.toISOString() }).eq('id', id).eq('status', 'awaiting_card').is('upay_payment_id', null).select('id');
-    if (link.error || !link.data?.length) throw new CardError('unavailable', 503);
-    return { action: c.action, fields: c.fields, reference: c.row.reference, reused: false };
-  } catch (e) {
-    if (e instanceof CardError) throw e;
-    await drop().catch(() => null);
-    throw new CardError(e instanceof Error && e.message === 'not_configured' ? 'card_unavailable' : 'unavailable', e instanceof Error && e.message === 'not_configured' ? 409 : 503);
+/** An attempt without upay_payment_id: link the UPAY row created for it, or drop it when none exists. */
+async function recoverUnlinked(r: { id: string }, now: Date) {
+  const pay = await db().from(PAY).select('id').eq('purpose', 'adhd_payment').eq('target_id', r.id).maybeSingle();
+  if (pay.error) return 'error';
+  if (pay.data) {
+    const u = await db().from(REQ).update({ upay_payment_id: (pay.data as { id: string }).id, updated_at: now.toISOString() }).eq('id', r.id).is('upay_payment_id', null).select('id');
+    return u.data?.length ? 'linked' : 'error';
   }
+  await db().from(REQ).delete().eq('id', r.id).eq('payment_method', 'card').eq('status', 'awaiting_card').is('upay_payment_id', null);
+  return 'dropped';
 }
 
 type ReqRow = {
   id: string; status: string; payment_method: string; visit_type: 'assessment' | 'followup'; moxo: boolean; amount_ils: number | null; language: string; phone: string;
   child_name: string; upay_payment_id: string | null; card_approved_at: string | null; card_notify_state: string | null; card_notify_claimed_at: string | null;
-  booking_token_hash: string | null; created_at: string;
+  booking_token_hash: string | null; created_at: string; card_notify_id: string | null; card_notify_token: string | null;
 };
 const NOTIFY_STATES = ['pending', 'accepted', 'failed', 'unknown', 'not_configured', 'unavailable'];
 export const notifyState = (s: string) => (NOTIFY_STATES.includes(s) ? s : 'unknown');
+/** notifyOnce results that mean nothing was sent yet (database trouble): the send stays pending and is resumed. */
+const RESUMABLE = ['unavailable', 'pending'];
+
+/** Records the outcome of the approval WhatsApp; the sealed token is dropped once the send is final. */
+export async function recordCardNotice(id: string, tokenHash: string, result: string) {
+  if (RESUMABLE.includes(result)) return 'pending';
+  const state = notifyState(result);
+  await db().from(REQ).update({ card_notify_state: state, card_notify_token: null, card_notify_claimed_at: null })
+    .eq('id', id).eq('booking_token_hash', tokenHash).eq('card_notify_state', 'pending').then(() => null, () => null);
+  return state;
+}
+
+/** Marks the UPAY row as settled for its request, so the reconciler stops looking at it. */
+async function settle(payId: string, now: Date) {
+  await db().from(PAY).update({ target_settled_at: now.toISOString() }).eq('id', payId).is('target_settled_at', null).then(() => null, () => null);
+}
 
 export type FulfillOutcome = 'approved' | 'already_approved' | 'review' | 'not_paid' | 'not_adhd' | 'not_found' | 'error';
 
@@ -136,6 +208,12 @@ export type FulfillOutcome = 'approved' | 'already_approved' | 'review' | 'not_p
  * IPN, the status poll, the reconciler and the staff re-check: the conditional update lets exactly one caller approve.
  */
 export async function fulfillCardPayment(pay: Pick<UpayPaymentRow, 'id' | 'purpose' | 'status' | 'target_id' | 'expected_amount' | 'reference' | 'upay_cashierid'>, now = new Date()): Promise<{ outcome: FulfillOutcome; request: ReqRow | null; whatsapp?: string }> {
+  const f = await fulfillInner(pay, now);
+  if ((pay.status === 'paid' || pay.status === 'mismatch') && ['approved', 'already_approved', 'review', 'not_found'].includes(f.outcome)) await settle(pay.id, now);
+  return f;
+}
+
+async function fulfillInner(pay: Pick<UpayPaymentRow, 'id' | 'purpose' | 'status' | 'target_id' | 'expected_amount' | 'reference' | 'upay_cashierid'>, now: Date): Promise<{ outcome: FulfillOutcome; request: ReqRow | null; whatsapp?: string }> {
   if (pay.purpose !== 'adhd_payment' || !pay.target_id) return { outcome: 'not_adhd', request: null };
   const got = await db().from(REQ).select('*').eq('id', pay.target_id).maybeSingle();
   if (got.error) return { outcome: 'error', request: null };
@@ -155,13 +233,13 @@ export async function fulfillCardPayment(pay: Pick<UpayPaymentRow, 'id' | 'purpo
     await db().from(REQ).update({ status: 'card_review', updated_at: at }).eq('id', r.id).in('status', open).eq('upay_payment_id', pay.id);
     return { outcome: 'review', request: { ...r, status: 'card_review' } };
   }
+  // Approval, outbox id and sealed link are written in one conditional update; the send can then be resumed after a crash.
   const a = await approveRequest(r, {
     from: open, actor: { id: null, type: 'system' }, action: 'adhd_payment_card_approved', match: { upay_payment_id: pay.id, payment_method: 'card' },
-    patch: { card_approved_at: at, card_notify_state: 'pending', card_notify_claimed_at: at }, metadata: { upay_reference: pay.reference, upay_cashierid: pay.upay_cashierid }, now,
+    patch: { card_approved_at: at }, metadata: { upay_reference: pay.reference, upay_cashierid: pay.upay_cashierid }, now, durable: true,
   });
   if (!a.ok) return a.reason === 'state' ? { outcome: 'already_approved', request: r } : { outcome: 'error', request: r };
-  const state = notifyState(a.whatsapp);
-  await db().from(REQ).update({ card_notify_state: state, card_notify_claimed_at: null }).eq('id', r.id).eq('booking_token_hash', a.tokenHash).then(() => null, () => null);
+  const state = await recordCardNotice(r.id, a.tokenHash, a.whatsapp);
   return { outcome: 'approved', request: { ...r, status: 'approved', card_notify_state: state }, whatsapp: state };
 }
 
@@ -256,80 +334,143 @@ export function reconcileDue(pay: Pick<UpayPaymentRow, 'created_at' | 'last_veri
   const since = now.getTime() - new Date(pay.last_verify_at).getTime();
   return since >= (age < 3600_000 ? 5 * 60_000 : 3600_000);
 }
-export const RECONCILE = { batch: 20, scan: 200, budgetMs: 40_000, notifyLeaseMs: 2 * 60_000, paidLookbackMs: 7 * 864e5 } as const;
+/**
+ * batch: unpaid rows verified per run; settleBatch: paid-but-unsettled rows per run; budgetMs: wall time per run;
+ * notifyLeaseMs: how long a pending WhatsApp may be in flight before it is resumed; leaseMs: the run lease;
+ * paidLookbackMs: late-payment recovery horizon (payments created within 7 days; older ones only via callback / staff).
+ */
+export const RECONCILE = { batch: 20, settleBatch: 25, budgetMs: 40_000, notifyLeaseMs: 2 * 60_000, leaseMs: 90_000, paidLookbackMs: 7 * 864e5 } as const;
+
+/** One run at a time across all servers (a row lease in upay_cron_leases), independent of the scheduler. */
+async function takeLease(now: Date) {
+  const holder = randomUUID();
+  const u = await db().from('upay_cron_leases').update({ holder, expires_at: new Date(now.getTime() + RECONCILE.leaseMs).toISOString() })
+    .eq('name', 'upay-reconcile').lt('expires_at', now.toISOString()).select('name');
+  return !u.error && u.data?.length ? holder : null;
+}
+async function releaseLease(holder: string) {
+  await db().from('upay_cron_leases').update({ expires_at: new Date(0).toISOString() }).eq('name', 'upay-reconcile').eq('holder', holder).then(() => null, () => null);
+}
+
+/** Unpaid ADHD rows that are due for a check, selected in the database (never "first N, then filter"), least recently checked first. */
+async function dueOpenRows(now: Date) {
+  const t = (ms: number) => new Date(now.getTime() - ms).toISOString();
+  const base = () => db().from(PAY).select('*').eq('purpose', 'adhd_payment').in('status', ['created', 'failed']).gt('created_at', t(CARD_ATTEMPT_TTL_MS + 2 * 3600_000));
+  const [never, young, old] = await Promise.all([
+    base().is('last_verify_at', null).lt('created_at', t(2 * 60_000)).order('created_at', { ascending: true }).limit(RECONCILE.batch),
+    base().gt('created_at', t(3600_000)).lt('last_verify_at', t(5 * 60_000 - 1)).order('last_verify_at', { ascending: true }).limit(RECONCILE.batch),
+    base().lt('created_at', t(3600_000)).lt('last_verify_at', t(3600_000 - 1)).order('last_verify_at', { ascending: true }).limit(RECONCILE.batch),
+  ]);
+  if (never.error || young.error || old.error) return [] as UpayPaymentRow[];
+  const seen = new Set<string>();
+  // Never-checked first, then by how long ago the last check was.
+  const rows = ([...(never.data ?? []), ...(young.data ?? []), ...(old.data ?? [])] as UpayPaymentRow[])
+    .filter((p) => !seen.has(p.id) && seen.add(p.id) && reconcileDue(p, now))
+    .sort((x, y) => (x.last_verify_at ? new Date(x.last_verify_at).getTime() : 0) - (y.last_verify_at ? new Date(y.last_verify_at).getTime() : 0));
+  return rows.slice(0, RECONCILE.batch);
+}
+
+/** Of these UPAY rows, the ones whose request links back to them (only correctly linked targets are reconciled). */
+async function linkedOnly<T extends { id: string; target_id: string | null }>(rows: T[], now: Date) {
+  if (!rows.length) return rows;
+  const r = await db().from(REQ).select('id,upay_payment_id').in('upay_payment_id', rows.map((p) => p.id));
+  if (r.error) return [];
+  const ok = new Set(((r.data ?? []) as { id: string; upay_payment_id: string }[]).map((x) => `${x.id}/${x.upay_payment_id}`));
+  const orphans = rows.filter((p) => !(p.target_id && ok.has(`${p.target_id}/${p.id}`))).map((p) => p.id);
+  // Orphans (their attempt was dropped) are not looked up; their check time moves on so they cannot crowd out others.
+  if (orphans.length) await db().from(PAY).update({ last_verify_at: now.toISOString() }).in('id', orphans).then(() => null, () => null);
+  return rows.filter((p) => p.target_id && ok.has(`${p.target_id}/${p.id}`));
+}
 
 /**
- * Trusted reconciliation (cron): re-checks recent unpaid card payments with a bounded batch and time budget, approves
- * payments that were verified but never fulfilled, re-sends approvals whose WhatsApp step never finished, and expires
- * old unpaid attempts. Never creates checkouts, never trusts callbacks, never clears a mismatch.
+ * Trusted reconciliation (cron): links or drops attempts whose UPAY row was never linked, settles verified payments
+ * that were never fulfilled, resumes approval WhatsApps whose send never finished (same id and link), re-checks
+ * unpaid card payments that are due, and expires old unpaid attempts. Bounded by batch sizes and a time budget, one
+ * run at a time. Never creates checkouts, never trusts callbacks, never clears a mismatch, never deletes payments.
  */
 export async function reconcileCardPayments(o: { now?: Date; fetchImpl?: typeof fetch } = {}) {
   const now = o.now ?? new Date();
   const started = Date.now();
-  const out = { checked: 0, paid: 0, approved: 0, review: 0, expired: 0, resent: 0, errors: 0, skipped_budget: 0, enabled: true };
+  const out = { checked: 0, paid: 0, approved: 0, review: 0, expired: 0, resumed: 0, linked: 0, dropped: 0, errors: 0, skipped_budget: 0, enabled: true, locked: false };
   if (!upayConfig()) return { ...out, enabled: false };
-  const timeLeft = () => Date.now() - started < RECONCILE.budgetMs;
+  const holder = await takeLease(now);
+  if (!holder) return { ...out, locked: true };
+  try {
+    const timeLeft = () => Date.now() - started < RECONCILE.budgetMs;
+    const at = now.toISOString();
 
-  // 1) Paid at UPAY but the request was never approved (process died, or approval failed).
-  const paid = await db().from(PAY).select('*').eq('purpose', 'adhd_payment').in('status', ['paid', 'mismatch'])
-    .gt('updated_at', new Date(now.getTime() - RECONCILE.paidLookbackMs).toISOString()).order('updated_at', { ascending: true }).limit(100);
-  const paidRows = (paid.data ?? []) as UpayPaymentRow[];
-  if (paidRows.length) {
-    const stuck = await db().from(REQ).select('id,upay_payment_id').in('upay_payment_id', paidRows.map((p) => p.id)).in('status', ['awaiting_card', 'card_expired']);
-    const ids = new Set(((stuck.data ?? []) as { upay_payment_id: string }[]).map((s) => s.upay_payment_id));
-    for (const p of paidRows.filter((x) => ids.has(x.id))) {
+    // 0) Attempts whose UPAY row was created but never linked (crash between the two writes).
+    const unl = await db().from(REQ).select('id').eq('payment_method', 'card').eq('status', 'awaiting_card').is('upay_payment_id', null)
+      .lt('created_at', new Date(now.getTime() - LINK_GRACE_MS).toISOString()).order('created_at', { ascending: true }).limit(20);
+    for (const r of (unl.data ?? []) as { id: string }[]) {
       if (!timeLeft()) { out.skipped_budget++; continue; }
+      const x = await recoverUnlinked(r, now).catch(() => 'error');
+      if (x === 'linked') out.linked++; else if (x === 'dropped') out.dropped++; else out.errors++;
+    }
+
+    // 1) Paid (or mismatch) at UPAY but the request never reached its final state. Only unsettled rows are selected,
+    //    least recently tried first (fair rotation), within the late-payment horizon.
+    const paid = await db().from(PAY).select('*').eq('purpose', 'adhd_payment').in('status', ['paid', 'mismatch']).is('target_settled_at', null)
+      .gt('created_at', new Date(now.getTime() - RECONCILE.paidLookbackMs).toISOString())
+      .order('settle_checked_at', { ascending: true, nullsFirst: true }).limit(RECONCILE.settleBatch);
+    for (const p of (paid.data ?? []) as UpayPaymentRow[]) {
+      if (!timeLeft()) { out.skipped_budget++; continue; }
+      await db().from(PAY).update({ settle_checked_at: at }).eq('id', p.id).then(() => null, () => null);
       const f = await fulfillCardPayment(p, now).catch(() => ({ outcome: 'error' as const }));
       if (f.outcome === 'approved') out.approved++; else if (f.outcome === 'review') out.review++; else if (f.outcome === 'error') out.errors++;
     }
-  }
 
-  // 2) Approvals whose WhatsApp step never completed (claimed longer than the lease ago): a new link is issued and sent.
-  const lease = new Date(now.getTime() - RECONCILE.notifyLeaseMs).toISOString();
-  const pend = await db().from(REQ).select('*').eq('payment_method', 'card').eq('status', 'approved').eq('card_notify_state', 'pending').lt('card_notify_claimed_at', lease).limit(10);
-  for (const r of (pend.data ?? []) as ReqRow[]) {
-    if (!timeLeft()) { out.skipped_budget++; continue; }
-    const a = await approveRequest(r, {
-      from: ['approved'], actor: { id: null, type: 'system' }, action: 'adhd_payment_card_link_resent',
-      match: { card_notify_state: 'pending', card_notify_claimed_at: r.card_notify_claimed_at, booking_token_hash: r.booking_token_hash },
-      patch: { card_notify_claimed_at: now.toISOString() }, now,
-    });
-    if (a.ok) { out.resent++; await db().from(REQ).update({ card_notify_state: notifyState(a.whatsapp), card_notify_claimed_at: null }).eq('id', r.id).eq('booking_token_hash', a.tokenHash).then(() => null, () => null); }
-  }
-
-  // 3) Unpaid card payments of the last TTL (+2 h for a last check): oldest first, bounded batch.
-  const open = await db().from(PAY).select('*').eq('purpose', 'adhd_payment').in('status', ['created', 'failed'])
-    .gt('created_at', new Date(now.getTime() - CARD_ATTEMPT_TTL_MS - 2 * 3600_000).toISOString()).order('created_at', { ascending: true }).limit(RECONCILE.scan);
-  const due = ((open.data ?? []) as UpayPaymentRow[]).filter((p) => reconcileDue(p, now)).slice(0, RECONCILE.batch);
-  for (const p of due) {
-    if (!timeLeft()) { out.skipped_budget++; continue; }
-    out.checked++;
-    const v = await verifyPayment(p, { force: true, now, fetchImpl: o.fetchImpl }).catch(() => null);
-    if (!v) { out.errors++; continue; }
-    if (v.outcome === 'lookup_error') out.errors++;
-    if (v.row.status === 'paid' || v.row.status === 'mismatch') {
-      if (v.row.status === 'paid') out.paid++;
-      const f = await fulfillCardPayment(v.row, now).catch(() => ({ outcome: 'error' as const }));
-      if (f.outcome === 'approved') out.approved++; else if (f.outcome === 'review') out.review++;
+    // 2) Approval WhatsApps still pending past the lease: resumed with the same outbox id and link; an uncertain send is
+    //    never repeated (it becomes 'unknown' for staff), a definite failure becomes 'failed' for staff.
+    const lease = new Date(now.getTime() - RECONCILE.notifyLeaseMs).toISOString();
+    const pend = await db().from(REQ).select('*').eq('payment_method', 'card').eq('status', 'approved').eq('card_notify_state', 'pending').lt('card_notify_claimed_at', lease)
+      .order('card_notify_claimed_at', { ascending: true }).limit(10);
+    for (const r of (pend.data ?? []) as ReqRow[]) {
+      if (!timeLeft()) { out.skipped_budget++; continue; }
+      const claim = await db().from(REQ).update({ card_notify_claimed_at: at }).eq('id', r.id).eq('card_notify_state', 'pending').eq('card_notify_claimed_at', r.card_notify_claimed_at as string).select('id');
+      if (claim.error || !claim.data?.length || !r.booking_token_hash) continue;
+      const res = await resumeApprovalNotice(r).catch(() => 'pending');
+      const state = await recordCardNotice(r.id, r.booking_token_hash, res);
+      if (state !== 'pending') out.resumed++;
     }
-  }
 
-  // 4) Expire unpaid attempts older than the TTL whose payment is still open (hidden; a late payment is still approved).
-  const cutoff = new Date(now.getTime() - CARD_ATTEMPT_TTL_MS).toISOString();
-  const old = await db().from(REQ).select('id,upay_payment_id').eq('payment_method', 'card').eq('status', 'awaiting_card').lt('created_at', cutoff).limit(100);
-  const oldRows = (old.data ?? []) as { id: string; upay_payment_id: string | null }[];
-  if (oldRows.length) {
-    const linked = oldRows.map((x) => x.upay_payment_id).filter((x): x is string => Boolean(x));
-    const pays = linked.length ? await db().from(PAY).select('id,status').in('id', linked) : { data: [] as { id: string; status: string }[] };
-    const st = new Map(((pays.data ?? []) as { id: string; status: string }[]).map((p) => [p.id, p.status]));
-    for (const x of oldRows) {
-      const s = x.upay_payment_id ? st.get(x.upay_payment_id) : 'created';
-      if (s !== 'created' && s !== 'failed') continue;
-      const u = await db().from(REQ).update({ status: 'card_expired', updated_at: now.toISOString() }).eq('id', x.id).eq('status', 'awaiting_card').select('id');
-      if (u.data?.length) out.expired++;
+    // 3) Unpaid card payments that are due for a check (selected in the database), correctly linked only.
+    const due = await linkedOnly(await dueOpenRows(now), now);
+    for (const p of due) {
+      if (!timeLeft()) { out.skipped_budget++; continue; }
+      out.checked++;
+      const v = await verifyPayment(p, { force: true, now, fetchImpl: o.fetchImpl }).catch(() => null);
+      if (!v) { out.errors++; continue; }
+      if (v.outcome === 'lookup_error') out.errors++;
+      if (v.row.status === 'paid' || v.row.status === 'mismatch') {
+        if (v.row.status === 'paid') out.paid++;
+        const f = await fulfillCardPayment(v.row, now).catch(() => ({ outcome: 'error' as const }));
+        if (f.outcome === 'approved') out.approved++; else if (f.outcome === 'review') out.review++;
+      }
     }
+
+    // 4) Expire unpaid attempts older than the TTL whose payment is still open (hidden; a late payment is still approved).
+    const cutoff = new Date(now.getTime() - CARD_ATTEMPT_TTL_MS).toISOString();
+    const old = await db().from(REQ).select('id,upay_payment_id').eq('payment_method', 'card').eq('status', 'awaiting_card').lt('created_at', cutoff)
+      .not('upay_payment_id', 'is', null).order('created_at', { ascending: true }).limit(100);
+    const oldRows = (old.data ?? []) as { id: string; upay_payment_id: string }[];
+    if (oldRows.length) {
+      const pays = await db().from(PAY).select('*').in('id', oldRows.map((x) => x.upay_payment_id));
+      const byId = new Map(((pays.data ?? []) as UpayPaymentRow[]).map((p) => [p.id, p]));
+      for (const x of oldRows) {
+        const pr = byId.get(x.upay_payment_id);
+        if (pr && (pr.status === 'paid' || pr.status === 'mismatch')) { if (timeLeft()) await fulfillCardPayment(pr, now).catch(() => null); continue; }
+        const u = await db().from(REQ).update({ status: 'card_expired', updated_at: at }).eq('id', x.id).eq('status', 'awaiting_card').select('id');
+        if (u.data?.length) out.expired++;
+      }
+    }
+
+    // 5) Ingress counters older than two days are useless (the longest window is one day).
+    await db().from('card_ingress_hits').delete().lt('window_start', new Date(now.getTime() - 2 * 864e5).toISOString()).then(() => null, () => null);
+    return out;
+  } finally {
+    await releaseLease(holder);
   }
-  return out;
 }
 
 // Its own secret (UPAY_RECONCILE_SECRET, ≥32 chars), not shared with other jobs; Vercel's CRON_SECRET also works.

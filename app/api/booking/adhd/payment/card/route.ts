@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { CardError, createCardCheckout } from '@/lib/payments/adhd-card';
+import { CardError, createCardCheckout, normalizePhone } from '@/lib/payments/adhd-card';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -19,6 +19,25 @@ const schema = z.object({
 }).strict();
 const MAX_BODY = 4_000;
 
+/** Reads at most MAX_BODY bytes from the stream (never trusts Content-Length); null when larger or unreadable. */
+async function readBody(req: NextRequest): Promise<string | null> {
+  if (!req.body) return null;
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done || !value) break;
+      size += value.length;
+      if (size > MAX_BODY) return null;
+      chunks.push(value);
+    }
+  } catch { return null; } finally { reader.cancel().catch(() => {}); }
+  const all = new Uint8Array(size); let o = 0; for (const c of chunks) { all.set(c, o); o += c.length; }
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(all); } catch { return null; }
+}
+
 /** Starts a card payment for an ADHD visit: returns the UPAY hosted-form fields. Amount always from amountFor(). */
 export async function POST(req: NextRequest) {
   if (req.headers.get('origin') !== req.nextUrl.origin) return reply({ error: 'invalid_body' }, 403);
@@ -26,18 +45,20 @@ export async function POST(req: NextRequest) {
   if (Number(req.headers.get('content-length') || 0) > MAX_BODY) return reply({ error: 'invalid_body' }, 413);
   const secret = process.env.BOOKING_HASH_SECRET;
   if (!secret || secret.length < 32) return reply({ error: 'unavailable' }, 503);
-  const text = await req.text().catch(() => '');
-  if (text.length > MAX_BODY) return reply({ error: 'invalid_body' }, 413);
+  const text = await readBody(req);
+  if (text === null) return reply({ error: 'invalid_body' }, 413);
   let json: unknown; try { json = JSON.parse(text); } catch { return reply({ error: 'invalid_body' }, 400); }
   const parsed = schema.safeParse(json);
   if (!parsed.success) return reply({ error: 'invalid_body' }, 400);
   const b = parsed.data;
-  const digits = b.phone.replace(/\D/g, '');
-  const phone = b.phone.startsWith('+') ? `+${digits}` : digits.startsWith('0') ? `+972${digits.slice(1)}` : `+${digits}`;
-  if (!/^\+[1-9]\d{6,14}$/.test(phone)) return reply({ error: 'invalid_body' }, 400);
+  const phone = normalizePhone(b.phone);
+  if (!phone) return reply({ error: 'invalid_body' }, 400);
   const baseUrl = (process.env.UPAY_PUBLIC_BASE_URL ?? '').trim().replace(/\/+$/, '') || req.nextUrl.origin;
   try {
-    const r = await createCardCheckout({ ...b, phone }, { ip: req.ip || req.headers.get('x-real-ip') || 'unknown', baseUrl, secret });
+    // Client IP: req.ip only, as in the bank/Bit proof route. On Vercel it is set by the platform edge from the
+    // connecting address (client-supplied forwarding headers are not trusted); elsewhere it is undefined and all
+    // callers share the 'unknown' IP bucket, which is stricter. Phone, child and global budgets apply regardless.
+    const r = await createCardCheckout({ ...b, phone }, { ip: req.ip || 'unknown', baseUrl, secret });
     return reply({ action: r.action, fields: r.fields, reference: r.reference });
   } catch (e) {
     if (e instanceof CardError) return reply({ error: e.code }, e.status);

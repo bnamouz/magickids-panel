@@ -21,7 +21,12 @@ alter table public.adhd_payment_requests
   add column if not exists card_pair_hash text check (card_pair_hash is null or card_pair_hash ~ '^[0-9a-f]{64}$'),
   add column if not exists card_approved_at timestamptz,
   add column if not exists card_notify_state text check (card_notify_state is null or card_notify_state in ('pending','accepted','failed','unknown','not_configured','unavailable')),
-  add column if not exists card_notify_claimed_at timestamptz;
+  add column if not exists card_notify_claimed_at timestamptz,
+  -- Outbox of the approval WhatsApp: a stable notification id (clinic_notifications.id) and, only while the send is
+  -- still pending, the booking token sealed with AES-256-GCM (key derived from BOOKING_HASH_SECRET) so a crashed send
+  -- is resumed with the same id and the same link. Cleared as soon as the send reached a final state.
+  add column if not exists card_notify_id text check (card_notify_id is null or card_notify_id ~ '^adhd-pay:[0-9a-f-]{36}:approved:[0-9a-f]{8}$'),
+  add column if not exists card_notify_token text check (card_notify_token is null or (length(card_notify_token) <= 200 and card_notify_token like 'v1.%'));
 
 -- Proof files belong to bank/Bit only; card rows never carry one.
 alter table public.adhd_payment_requests add constraint adhd_payment_requests_proof_by_method check (
@@ -38,6 +43,16 @@ alter table public.adhd_payment_requests add constraint adhd_payment_requests_ca
   payment_method <> 'card' or status in ('awaiting_card','card_expired') or (upay_payment_id is not null and amount_ils is not null)
 );
 
+-- The sealed token only exists while the send is pending.
+alter table public.adhd_payment_requests add constraint adhd_payment_requests_card_notify_token check (
+  card_notify_token is null or (card_notify_state = 'pending' and card_notify_id is not null)
+);
+-- At most one unpaid card attempt per parent phone + child: concurrent submits get the same checkout.
+create unique index if not exists adhd_payment_requests_card_open_pair on public.adhd_payment_requests (card_pair_hash)
+  where status = 'awaiting_card';
+create index if not exists adhd_payment_requests_card_notify_pending on public.adhd_payment_requests (card_notify_claimed_at)
+  where card_notify_state = 'pending';
+
 create index if not exists adhd_payment_requests_card_rate on public.adhd_payment_requests (payment_method, created_at) where payment_method = 'card';
 create index if not exists adhd_payment_requests_card_pair on public.adhd_payment_requests (card_pair_hash, created_at) where card_pair_hash is not null;
 
@@ -45,4 +60,60 @@ create index if not exists adhd_payment_requests_card_pair on public.adhd_paymen
 create unique index if not exists upay_payments_adhd_target_unique on public.upay_payments (target_id) where purpose = 'adhd_payment';
 create index if not exists upay_payments_open_idx on public.upay_payments (purpose, status, created_at) where status in ('created','failed');
 
--- RLS unchanged: both tables stay service-role only.
+-- Reconciler bookkeeping on the UPAY row: when its ADHD request reached a final state (approved / review), and when the
+-- reconciler last tried to settle it (fair rotation, oldest attempt first). Only unsettled paid/mismatch rows are scanned.
+alter table public.upay_payments
+  add column if not exists target_settled_at timestamptz,
+  add column if not exists settle_checked_at timestamptz;
+create index if not exists upay_payments_unsettled_idx on public.upay_payments (settle_checked_at nulls first, created_at)
+  where purpose = 'adhd_payment' and status in ('paid','mismatch') and target_settled_at is null;
+create index if not exists upay_payments_open_verify_idx on public.upay_payments (last_verify_at nulls first, created_at)
+  where purpose = 'adhd_payment' and status in ('created','failed');
+
+-- Ingress budget for the public card endpoint: fixed-window counters, separate from payment rows, taken atomically
+-- before any checkout is read or written. Buckets are HMACs (IP, phone, child, phone+child) or 'global'; no raw PII.
+create table if not exists public.card_ingress_hits (
+  bucket text not null check (bucket = 'global' or bucket ~ '^[a-z]+:[0-9a-f]{64}$'),
+  window_s integer not null check (window_s > 0),
+  window_start timestamptz not null,
+  hits integer not null default 0,
+  primary key (bucket, window_s, window_start)
+);
+alter table public.card_ingress_hits enable row level security;
+revoke all on public.card_ingress_hits from public, anon, authenticated;
+grant all on public.card_ingress_hits to service_role;
+
+-- Takes one hit from each bucket in order; stops at the first bucket that is over its limit (later buckets, such as the
+-- global one, are not charged for a caller that is already blocked). Returns the name of the blocking bucket, or null.
+create or replace function public.card_ingress_take(p_buckets text[], p_windows integer[], p_limits integer[])
+returns text language plpgsql security invoker set search_path = public as $$
+declare i integer; n integer; ws timestamptz;
+begin
+  if coalesce(array_length(p_buckets, 1), 0) = 0 or array_length(p_buckets, 1) <> array_length(p_windows, 1)
+     or array_length(p_buckets, 1) <> array_length(p_limits, 1) or array_length(p_buckets, 1) > 16 then
+    raise exception 'card_ingress_take: bad arguments';
+  end if;
+  for i in 1 .. array_length(p_buckets, 1) loop
+    ws := to_timestamp(floor(extract(epoch from now()) / p_windows[i]) * p_windows[i]);
+    insert into public.card_ingress_hits as h (bucket, window_s, window_start, hits) values (p_buckets[i], p_windows[i], ws, 1)
+      on conflict (bucket, window_s, window_start) do update set hits = h.hits + 1
+      returning hits into n;
+    if n > p_limits[i] then return p_buckets[i]; end if;
+  end loop;
+  return null;
+end $$;
+revoke all on function public.card_ingress_take(text[], integer[], integer[]) from public, anon, authenticated;
+grant execute on function public.card_ingress_take(text[], integer[], integer[]) to service_role;
+
+-- One reconciler run at a time across all servers (the scheduler is not the only guard).
+create table if not exists public.upay_cron_leases (
+  name text primary key check (name ~ '^[a-z-]{1,40}$'),
+  holder uuid,
+  expires_at timestamptz not null default '-infinity'
+);
+alter table public.upay_cron_leases enable row level security;
+revoke all on public.upay_cron_leases from public, anon, authenticated;
+grant all on public.upay_cron_leases to service_role;
+insert into public.upay_cron_leases (name) values ('upay-reconcile') on conflict (name) do nothing;
+
+-- RLS unchanged on the existing tables: both stay service-role only.

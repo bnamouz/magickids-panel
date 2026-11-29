@@ -1,7 +1,8 @@
 name: upay-reconcile
 # Every 10 minutes: trusted re-check of recent unpaid UPAY card payments (parent closed the tab, IPN lost).
 # Does nothing while UPAY is not configured on the server. Needs the repo secret UPAY_RECONCILE_SECRET (same value as the Vercel env).
-# Without it the server answers 403 and nothing happens.
+# Without the secret the job is skipped. Any non-2xx answer (403, 503, timeout) fails the job, so it shows up red.
+# The server also holds a database lease (upay_cron_leases), so overlapping runs from any scheduler are skipped.
 on:
   workflow_dispatch:
   schedule:
@@ -20,4 +21,6 @@ jobs:
         env:
           SECRET: ${{ secrets.UPAY_RECONCILE_SECRET }}
         run: |
-          curl -s -m 70 -X POST -H "x-reconcile-secret: $SECRET" https://app.magickidsinstitute.com/api/cron/upay-reconcile | head -c 400; echo
+          if [ -z "$SECRET" ]; then echo "UPAY_RECONCILE_SECRET not set; skipping"; exit 0; fi
+          out=$(curl -sS --fail-with-body -m 70 -X POST -H "x-reconcile-secret: $SECRET" https://app.magickidsinstitute.com/api/cron/upay-reconcile) || { echo "${out:0:400}"; exit 1; }
+          echo "${out:0:400}"

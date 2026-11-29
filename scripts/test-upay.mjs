@@ -98,17 +98,18 @@ const pg=new PGlite();
 await pg.exec('create role anon; create role authenticated; create role service_role;');
 await pg.exec(fs.readFileSync('supabase/migrations/20261129120000_upay_payments.sql','utf8'));
 const enc=(v)=>v!==null&&typeof v==='object'?JSON.stringify(v):v;
-const db={from(table){let cols='*',single=false,filters=[],order='',limit='',updates=null,insert=null,del=false,head=false,count=false;
+const db={async rpc(fn,args){try{const ks=Object.keys(args);const r=await pg.query(`select ${fn}(${ks.map((k,i)=>`${k}=>$${i+1}`).join(',')}) as r`,ks.map((k)=>args[k]));return {data:r.rows[0].r,error:null};}catch(error){return {data:null,error:{code:error.code,message:'db'}};}},
+  from(table){let cols='*',single=false,filters=[],order='',limit='',updates=null,insert=null,del=false,head=false,count=false;
   const q={select(v='*',o){cols=v;if(o?.head)head=true;if(o?.count)count=true;return q;},insert(v){insert=v;return q;},update(v){updates=v;return q;},delete(){del=true;return q;},
     eq(k,v){filters.push([k,'=',v]);return q;},in(k,v){filters.push([k,'in',v]);return q;},gt(k,v){filters.push([k,'>',v]);return q;},lt(k,v){filters.push([k,'<',v]);return q;},
     is(k,v){filters.push([k,'is',v]);return q;},not(k,op,v){filters.push([k,'not '+op,v]);return q;},
-    order(k,o){order=` order by ${k} ${o?.ascending===false?'desc':'asc'}`;return q;},limit(n){limit=` limit ${Number(n)}`;return q;},single(){single=true;return q;},maybeSingle(){single=true;return q;},
+    order(k,o){order=` order by ${k} ${o?.ascending===false?'desc':'asc'}${o?.nullsFirst?' nulls first':''}`;return q;},limit(n){limit=` limit ${Number(n)}`;return q;},single(){single=true;return q;},maybeSingle(){single=true;return q;},
     then(res,rej){return (async()=>{try{const p=[];const P=(v)=>{p.push(enc(v));return '$'+p.length;};
       const where=filters.map(([k,op,v])=>op==='in'?(v.length?`${k} in (${v.map(P).join(',')})`:'false'):op==='is'?`${k} is null`:op==='not is'?`${k} is not null`:op==='not in'?`${k} not in (${String(v).replace(/[()]/g,'').split(',').map(P).join(',')})`:`${k}${op}${P(v)}`).join(' and ');
       let sql;
       if(insert){const ks=Object.keys(insert);sql=`insert into ${table} (${ks.join(',')}) values (${ks.map((k)=>P(insert[k])).join(',')}) returning ${cols}`;}
       else if(updates){sql=`update ${table} set ${Object.entries(updates).map(([k,v])=>`${k}=${P(v)}`).join(',')}${where?' where '+where:''} returning ${cols}`;}
-      else if(del){sql=`delete from ${table}${where?' where '+where:''} returning id`;}
+      else if(del){sql=`delete from ${table}${where?' where '+where:''} returning *`;}
       else if(head&&count){const r=await pg.query(`select count(*)::int n from ${table}${where?' where '+where:''}`,p);return {data:null,count:r.rows[0].n,error:null};}
       else sql=`select ${cols} from ${table}${where?' where '+where:''}${order}${limit}`;
       const r=await pg.query(sql,p);const rows=r.rows.map((row)=>Object.fromEntries(Object.entries(row).map(([k,v])=>[k,v instanceof Date?v.toISOString():v])));
@@ -282,9 +283,21 @@ const base=fs.readFileSync('supabase/migrations/20261018120000_adhd_payment_requ
 await pg.exec("create table audit_log (id bigserial primary key, actor_id uuid, actor_type text not null check (actor_type in ('user','system','parent','teacher','external')), action text, entity_type text, entity_id uuid, metadata jsonb, created_at timestamptz default now());");
 await pg.exec(base);
 await pg.exec(fs.readFileSync('supabase/migrations/20261130090000_adhd_card_payments.sql','utf8'));
-const SECRET='x'.repeat(40);
-const sent=[]; let notifyResult='accepted';
-const notify={notifyOnce:async(id,phone,message)=>{sent.push({id,phone,message});await new Promise((r)=>setTimeout(r,5));return notifyResult;}};
+const SECRET='x'.repeat(40); process.env.BOOKING_HASH_SECRET=SECRET;
+await pg.exec("create table clinic_notifications (id text primary key, state text not null default 'pending' check(state in ('pending','sending','accepted','failed','unknown')), provider_id text, updated_at timestamptz not null default now());");
+// notifyOnce stand-in with the real outbox semantics (claim pending/failed once); 'crash' simulates the process dying.
+const sent=[]; let notifyResult='accepted'; let crash=null;
+const notify={notifyOnce:async(id,phone,message)=>{
+  if(crash==='before_send') throw new Error('crash');
+  await pg.query("insert into clinic_notifications(id) values($1) on conflict do nothing",[id]);
+  const c=await pg.query("update clinic_notifications set state='sending' where id=$1 and state in ('pending','failed') returning id",[id]);
+  if(!c.rows.length) return (await pg.query("select state from clinic_notifications where id=$1",[id])).rows[0].state;
+  if(crash==='while_sending') throw new Error('crash');
+  sent.push({id,phone,message});await new Promise((r)=>setTimeout(r,5));
+  const st=notifyResult==='accepted'||notifyResult==='failed'||notifyResult==='unknown'?notifyResult:'failed';
+  await pg.query("update clinic_notifications set state=$2 where id=$1",[id,st]);
+  if(crash==='after_accept') throw new Error('crash');
+  return notifyResult;}};
 const tokens=compile('lib/booking/payment-tokens.ts');
 const approval=compile('lib/booking/adhd-approval.ts',{'@/lib/supabase':{getSupabaseAdmin:()=>db},'@/lib/moxo/notification':notify,'@/lib/booking/payment-tokens':tokens});
 const prices=compile('lib/booking/payments.ts');
@@ -326,16 +339,57 @@ test('card create: server amount, hidden awaiting_card row linked to one UPAY ro
   const st=await card.publicStatus(c.reference); assert.deepEqual(st,{status:'pending',visitType:'assessment',notified:false});
 });
 
-test('card create limits: per IP and per parent+child, counted after insert, rejected attempts leave no rows', async () => {
+const clearIngress=()=>pg.query('delete from card_ingress_hits');
+const rowsFor=async(where,args=[])=>(await pg.query(`select count(*)::int n from adhd_payment_requests where ${where}`,args)).rows[0].n;
+test('card create limits: ingress budget before any read or write, per IP, phone, child, pair and global; staff reset', async () => {
+  await clearIngress();
   const ip='10.9.9.9';
   for (let i=0;i<5;i++) await card.createCardCheckout(input({childId:String(200000000+i),phone:`+97250111000${i}`}),ctx({ip}));
   await assert.rejects(()=>card.createCardCheckout(input({childId:'299999999',phone:'+972501119999'}),ctx({ip})),(e)=>e.code==='rate_limited'&&e.status===429);
+  assert.equal(await rowsFor("child_id='299999999'"),0);
+  // Reuse also spends budget: the same parent+child resubmitting is limited per request, not per stored checkout.
+  await clearIngress();
   const pair=input({childId:'311111111',phone:'+972502220000'});
-  for (let i=0;i<3;i++) await card.createCardCheckout({...pair,fund:['clalit','leumit','private'][i]},ctx()); // different fund = new attempt
-  await assert.rejects(()=>card.createCardCheckout({...pair,fund:'meuhedet'},ctx()),(e)=>e.code==='rate_limited');
-  const h=(await pg.query("select count(*)::int n from adhd_payment_requests where child_id='311111111'")).rows[0].n; assert.equal(h,3);
-  assert.equal((await pg.query("select count(*)::int n from adhd_payment_requests where child_id='299999999'")).rows[0].n,0);
-  assert.equal((await pg.query("select count(*)::int n from adhd_payment_requests where upay_payment_id is null")).rows[0].n,0);
+  const first=await card.createCardCheckout(pair,ctx());
+  for (let i=0;i<2;i++) assert.equal((await card.createCardCheckout(pair,ctx())).reference,first.reference);
+  await assert.rejects(()=>card.createCardCheckout(pair,ctx()),(e)=>e.code==='rate_limited');
+  assert.equal(await rowsFor("child_id='311111111'"),1);
+  // One phone, varying children: the phone budget stops it (4/h) although every pair is new.
+  await clearIngress();
+  for (let i=0;i<4;i++) await card.createCardCheckout(input({childId:String(320000000+i),phone:'+972502220001'}),ctx());
+  await assert.rejects(()=>card.createCardCheckout(input({childId:'320000009',phone:'+972502220001'}),ctx()),(e)=>e.code==='rate_limited');
+  assert.equal(await rowsFor("phone='+972502220001'"),4);
+  // One child, varying phones: the child budget stops it.
+  await clearIngress();
+  for (let i=0;i<4;i++) await card.createCardCheckout(input({childId:'330000000',phone:`+97250333000${i}`}),ctx());
+  await assert.rejects(()=>card.createCardCheckout(input({childId:'330000000',phone:'+972503330099'}),ctx()),(e)=>e.code==='rate_limited');
+  // Refused requests write no rows and do not spend the global budget.
+  const g=(await pg.query("select coalesce(sum(hits),0)::int n from card_ingress_hits where bucket='global'")).rows[0].n; assert.equal(g,4); // child section: 4 accepted, the refused one stopped before 'global'
+  // Staff recovery clears that parent's phone/child buckets (not IP/global); the same phone format variants map to one bucket.
+  assert.deepEqual(await card.resetCardLimits('050-2220001','320000009',SECRET),{ok:true});
+  await card.createCardCheckout(input({childId:'320000009',phone:'+972502220001'}),ctx());
+  // Global hourly budget (100) across distinct IPs/parents.
+  await clearIngress();
+  await pg.query("insert into card_ingress_hits(bucket,window_s,window_start,hits) values('global',3600,to_timestamp(floor(extract(epoch from now())/3600)*3600),100)");
+  await assert.rejects(()=>card.createCardCheckout(input({childId:'340000000',phone:'+972503400000'}),ctx()),(e)=>e.code==='rate_limited');
+  assert.equal(await rowsFor("child_id='340000000'"),0);
+  await clearIngress();
+  assert.equal(await rowsFor("upay_payment_id is null"),0);
+});
+
+test('card create: concurrent submits of one parent+child converge on one attempt and one checkout', async () => {
+  await clearIngress();
+  const x=input({childId:'350000000',phone:'+972503500000'});
+  const res=await Promise.allSettled([1,2,3].map(()=>card.createCardCheckout(x,ctx())));
+  const ok=res.filter((r)=>r.status==='fulfilled').map((r)=>r.value.reference);
+  assert.ok(ok.length>=1); assert.equal(new Set(ok).size,1);
+  assert.equal(await rowsFor("child_id='350000000'"),1);
+  assert.equal((await pg.query("select count(*)::int n from upay_payments p join adhd_payment_requests r on r.id=p.target_id where r.child_id='350000000'")).rows[0].n,1);
+  await clearIngress();
+  // A different visit for the same parent+child retires the old attempt (hidden) and opens a new one.
+  const f=await card.createCardCheckout({...x,visitType:'followup'},ctx()); assert.notEqual(f.reference,ok[0]);
+  assert.equal((await reqRow(ok[0])).status,'card_expired'); assert.equal((await reqRow(f.reference)).status,'awaiting_card');
+  await clearIngress();
 });
 
 test('verified card payment: approved exactly once although return, IPN, status poll and reconciler race', async () => {
@@ -435,14 +489,7 @@ test('reconciliation: lost callbacks, paid-but-unapproved, stuck WhatsApp step, 
   const b=await card.createCardCheckout(input({childId:'400000012',phone:'+972503330012'}),ctx());
   await pg.query("update upay_payments set status='paid', upay_cashierid='888777666', paid_at=now(), verified_at=now() where reference=$1",[b.reference]);
   out=await card.reconcileCardPayments(); assert.equal((await reqRow(b.reference)).status,'approved');
-  // (c) Approved, then died before the WhatsApp: after the lease a new link is issued and sent.
-  const c=await card.createCardCheckout(input({childId:'400000013',phone:'+972503330013'}),ctx());
-  const rc=await reqRow(c.reference);
-  await pg.query("update upay_payments set status='paid', upay_cashierid='888777667', paid_at=now() where reference=$1",[c.reference]);
-  await pg.query("update adhd_payment_requests set status='approved', booking_token_hash=$2, card_approved_at=now(), card_notify_state='pending', card_notify_claimed_at=now()-interval '5 minutes' where id=$1",[rc.id,'0'.repeat(64)]);
-  const n0=sent.length; out=await card.reconcileCardPayments(); assert.equal(out.resent,1); assert.equal(sent.length-n0,1);
-  const rc2=await reqRow(c.reference); assert.notEqual(rc2.booking_token_hash,'0'.repeat(64)); assert.equal(rc2.card_notify_state,'accepted');
-  out=await card.reconcileCardPayments(); assert.equal(out.resent,0);
+  // (c) Process died around the WhatsApp: covered in detail by the crash-recovery test below.
   // (d) Old unpaid attempt expires (hidden), a late payment is still approved.
   const d=await card.createCardCheckout(input({childId:'400000014',phone:'+972503330014'}),ctx());
   await pg.query("update adhd_payment_requests set created_at=now()-interval '25 hours' where upay_payment_id=(select id from upay_payments where reference=$1)",[d.reference]);
@@ -465,7 +512,95 @@ test('reconciliation: lost callbacks, paid-but-unapproved, stuck WhatsApp step, 
   assert.equal(card.reconcileDue({created_at:at(1),last_verify_at:null},now),false); assert.equal(card.reconcileDue({created_at:at(3),last_verify_at:null},now),true);
   assert.equal(card.reconcileDue({created_at:at(30),last_verify_at:at(4)},now),false); assert.equal(card.reconcileDue({created_at:at(30),last_verify_at:at(5)},now),true);
   assert.equal(card.reconcileDue({created_at:at(120),last_verify_at:at(30)},now),false); assert.equal(card.reconcileDue({created_at:at(120),last_verify_at:at(61)},now),true);
-  assert.ok(sent.length-before>=5);
+  assert.ok(sent.length-before>=4);
+});
+
+test('reconciler starvation: settled rows are never rescanned; stuck and due rows are found despite many older ones', async () => {
+  await clearIngress();
+  const seed=async(n,{settled,tag})=>pg.query(`with p as (insert into upay_payments(reference,purpose,target_id,expected_amount,status,upay_cashierid,paid_at,verified_at,created_at,target_settled_at)
+      select 'MK-'||$2||lpad(translate(g::text,'0123456789','ABCDEFGHIJ'),3,'A'),'adhd_payment',gen_random_uuid(),2360,'paid',(810000000+g+$3)::text,now(),now(),now()-interval '2 days',${settled?'now()':'null'} from generate_series(1,$1::int) g returning id,target_id)
+    insert into adhd_payment_requests (id,visit_type,fund,moxo,amount_ils,payment_method,child_name,child_id,parent_name,phone,language,status,ip_hash,upay_payment_id,card_approved_at,booking_token_hash,card_notify_state)
+      select target_id,'assessment','clalit',true,2360,'card','ab','123456789','cd','+972501234567','he','approved','h',id,now(),md5(id::text)||md5(target_id::text),'accepted' from p`,[n,tag,settled?0:1000]);
+  await seed(100,{settled:true,tag:'SEEDSET'}); await seed(100,{settled:false,tag:'SEEDOLD'});
+  const s=await card.createCardCheckout(input({childId:'360000000',phone:'+972503600000'}),ctx());
+  await pg.query("update upay_payments set status='paid', upay_cashierid='870000001', paid_at=now(), verified_at=now() where reference=$1",[s.reference]);
+  const before=sent.length;
+  for (let i=0;i<6&&(await reqRow(s.reference)).status!=='approved';i++) await card.reconcileCardPayments();
+  assert.equal((await reqRow(s.reference)).status,'approved'); assert.equal(sent.length-before,1);
+  // The unsettled-but-terminal rows were settled along the way (no WhatsApp), so they stop being scanned.
+  for (let i=0;i<4;i++) await card.reconcileCardPayments();
+  assert.equal((await pg.query("select count(*)::int n from upay_payments where reference like 'MK-SEED%' and target_settled_at is null")).rows[0].n,0);
+  assert.equal(sent.length-before,1);
+  // 200 older open rows that are not due, 25 orphaned due rows, one newer due row: the due row is checked within two runs.
+  await pg.query(`insert into upay_payments(reference,purpose,target_id,expected_amount,created_at,last_verify_at)
+    select 'MK-OPENNOT'||lpad(translate(g::text,'0123456789','ABCDEFGHIJ'),3,'A'),'adhd_payment',gen_random_uuid(),2360,now()-interval '20 hours',now() from generate_series(1,200) g`);
+  await pg.query(`insert into upay_payments(reference,purpose,target_id,expected_amount,created_at)
+    select 'MK-ORPHANS'||lpad(translate(g::text,'0123456789','ABCDEFGHIJ'),3,'A'),'adhd_payment',gen_random_uuid(),2360,now()-interval '30 minutes' from generate_series(1,25) g`);
+  const d=await card.createCardCheckout(input({childId:'360000001',phone:'+972503600001'}),ctx());
+  await pg.query("update upay_payments set created_at=now()-interval '5 minutes' where reference=$1",[d.reference]);
+  upayTx.push(paidTx(d.reference));
+  for (let i=0;i<2&&(await reqRow(d.reference)).status!=='approved';i++) await card.reconcileCardPayments();
+  assert.equal((await reqRow(d.reference)).status,'approved');
+  await pg.query("update upay_payments set status='failed', last_verify_at=now() where reference like 'MK-OPENNOT%' or reference like 'MK-ORPHANS%'");
+});
+
+test('approval WhatsApp crash recovery: same outbox id and link, no resend after an uncertain or accepted send', async () => {
+  await clearIngress();
+  const paidNow=async(childId,phone)=>{const c=await card.createCardCheckout(input({childId,phone}),ctx()); upayTx.push(paidTx(c.reference)); return c;};
+  const age=(ref)=>pg.query("update adhd_payment_requests set card_notify_claimed_at=now()-interval '5 minutes' where upay_payment_id=(select id from upay_payments where reference=$1)",[ref]);
+  try {
+    // Provider accepted, then the process died before recording it.
+    let c=await paidNow('370000001','+972503700001'); crash='after_accept'; let n=sent.length;
+    await returnHit(c.reference); crash=null; assert.equal(sent.length-n,1);
+    let r=await reqRow(c.reference); assert.equal(r.status,'approved'); assert.equal(r.card_notify_state,'pending'); assert.ok(r.card_notify_token.startsWith('v1.'));
+    assert.ok(!r.card_notify_token.includes(sent.at(-1).message.match(/#pay=([0-9a-f]{48})/)[1])); // sealed, not plain
+    const h=r.booking_token_hash;
+    await card.reconcileCardPayments(); assert.equal((await reqRow(c.reference)).card_notify_state,'pending'); // lease not over yet
+    await age(c.reference); await card.reconcileCardPayments();
+    r=await reqRow(c.reference); assert.equal(sent.length-n,1,'no second send'); assert.equal(r.booking_token_hash,h); assert.equal(r.card_notify_state,'accepted'); assert.equal(r.card_notify_token,null);
+    // Died before anything was sent: resumed once, same outbox id, same token as stored at approval.
+    c=await paidNow('370000002','+972503700002'); crash='before_send'; n=sent.length;
+    await returnHit(c.reference); crash=null; assert.equal(sent.length,n);
+    r=await reqRow(c.reference); assert.equal(r.card_notify_state,'pending');
+    await age(c.reference); await Promise.all([card.reconcileCardPayments(),card.reconcileCardPayments()]);
+    assert.equal(sent.length-n,1); const m=sent.at(-1); assert.equal(m.id,r.card_notify_id);
+    assert.equal(tokens.tokenHash(m.message.match(/#pay=([0-9a-f]{48})/)[1]),r.booking_token_hash);
+    r=await reqRow(c.reference); assert.equal(r.card_notify_state,'accepted'); assert.equal(r.card_notify_token,null);
+    // Died while the provider call was in flight (outbox 'sending'): never repeated, staff see 'unknown'.
+    c=await paidNow('370000003','+972503700003'); crash='while_sending'; n=sent.length;
+    await returnHit(c.reference); crash=null; await age(c.reference); await card.reconcileCardPayments();
+    r=await reqRow(c.reference); assert.equal(sent.length,n); assert.equal(r.card_notify_state,'unknown'); assert.equal(r.card_notify_token,null);
+    // A definite failure is recorded for staff at once and is not retried automatically.
+    c=await paidNow('370000004','+972503700004'); notifyResult='failed'; n=sent.length;
+    await returnHit(c.reference); notifyResult='accepted';
+    r=await reqRow(c.reference); assert.equal(r.card_notify_state,'failed'); assert.equal(r.card_notify_token,null);
+    await age(c.reference); await card.reconcileCardPayments(); assert.equal(sent.length-n,1);
+    assert.equal((await card.loadCardDetails([r.id]))[r.id].whatsapp,'failed');
+  } finally { crash=null; notifyResult='accepted'; }
+  await assert.rejects(()=>pg.query("update adhd_payment_requests set card_notify_token='v1.x' where card_notify_state='accepted' and payment_method='card'"));
+});
+
+test('unlinked attempts and the run lease: linked or dropped by the reconciler; one run at a time', async () => {
+  await clearIngress();
+  const a=await card.createCardCheckout(input({childId:'380000001',phone:'+972503800001'}),ctx());
+  const ra=await reqRow(a.reference);
+  await pg.query("update adhd_payment_requests set upay_payment_id=null, created_at=now()-interval '5 minutes' where id=$1",[ra.id]);
+  await pg.query("insert into adhd_payment_requests (id,visit_type,fund,moxo,amount_ils,payment_method,child_name,child_id,parent_name,phone,language,status,ip_hash,card_pair_hash,created_at) values (gen_random_uuid(),'assessment','clalit',false,1416,'card','ab','380000002','cd','+972503800002','he','awaiting_card','h',repeat('a',64),now()-interval '5 minutes')");
+  const out=await card.reconcileCardPayments(); assert.ok(out.linked>=1); assert.ok(out.dropped>=1);
+  assert.equal((await reqRow(a.reference)).id,ra.id); assert.equal(await rowsFor("child_id='380000002'"),0);
+  // A fresh unlinked attempt (another request is still creating it) makes a resubmit wait instead of duplicating.
+  const b=await card.createCardCheckout(input({childId:'380000003',phone:'+972503800003'}),ctx());
+  const rb=await reqRow(b.reference); await pg.query("update adhd_payment_requests set upay_payment_id=null where id=$1",[rb.id]);
+  await assert.rejects(()=>card.createCardCheckout(input({childId:'380000003',phone:'+972503800003'}),ctx()),(e)=>e.code==='unavailable');
+  await pg.query("update adhd_payment_requests set created_at=now()-interval '5 minutes' where id=$1",[rb.id]);
+  assert.equal((await card.createCardCheckout(input({childId:'380000003',phone:'+972503800003'}),ctx())).reference,b.reference); // recovered, same checkout
+  // Lease: a run in progress elsewhere makes this one skip.
+  await pg.query("update upay_cron_leases set holder=gen_random_uuid(), expires_at=now()+interval '1 minute'");
+  assert.equal((await card.reconcileCardPayments()).locked,true);
+  await pg.query("update upay_cron_leases set expires_at=now()-interval '1 second'");
+  assert.equal((await card.reconcileCardPayments()).locked,false);
+  assert.equal((await pg.query("select expires_at < now() as free from upay_cron_leases")).rows[0].free,true); // released
+  await clearIngress();
 });
 
 test('admin card re-check: trusted path, approves a found payment, reports details; not for bank rows', async () => {
@@ -512,6 +647,9 @@ test('card routes: create schema is strict and same-origin; status returns coars
   const r=fs.readFileSync('app/api/booking/adhd/payment/card/route.ts','utf8');
   assert.match(r,/req\.headers\.get\('origin'\) !== req\.nextUrl\.origin/); assert.match(r,/moxo: z\.boolean\(\)/); assert.match(r,/consent: z\.literal\(true\), website: z\.literal\(''\)/); assert.match(r,/\.strict\(\)/);
   assert.doesNotMatch(r.slice(r.indexOf('const schema'),r.indexOf('.strict()')),/amount/i); // the client never sends an amount
+  assert.doesNotMatch(r,/req\.text\(|req\.json\(/); assert.match(r,/getReader\(\)/); assert.match(r,/size > MAX_BODY/); // bounded stream read
+  assert.doesNotMatch(r,/x-real-ip|x-forwarded-for/i); assert.match(r,/ip: req\.ip \|\| 'unknown'/);
+  const wf=fs.readFileSync('.github/workflows/upay-reconcile.yml','utf8'); assert.match(wf,/--fail-with-body/); assert.match(wf,/exit 1/);
   const st=fs.readFileSync('app/api/booking/adhd/payment/card/status/route.ts','utf8'); assert.match(st,/reply\(\{ status: s\.status, visitType: s\.visitType, notified: s\.notified \}\)/); assert.match(st,/no-referrer/);
   const ret=fs.readFileSync('app/api/payments/upay/return/route.ts','utf8'); assert.match(ret,/\/book\/adhd\/paid\?ref=/);
   const proof=fs.readFileSync('app/api/booking/adhd/payment/route.ts','utf8'); assert.match(proof,/method: z\.enum\(\['bank', 'bit'\]\)/); // bank/Bit flow unchanged
