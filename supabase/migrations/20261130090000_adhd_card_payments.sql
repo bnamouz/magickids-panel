@@ -147,4 +147,39 @@ revoke all on public.upay_cron_leases from public, anon, authenticated;
 grant all on public.upay_cron_leases to service_role;
 insert into public.upay_cron_leases (name) values ('upay-reconcile') on conflict (name) do nothing;
 
+-- Retention: blanks unpaid card attempts that expired before p_cutoff, in one transaction. The caller passes the UPAY
+-- rows it has just looked up (p_verified_after = start of that run). Each request row is locked, then its UPAY row is
+-- locked FOR UPDATE and re-read: it must still be linked both ways, still 'created'/'failed', and its last lookup
+-- (from this run) must have found no transaction or only declined ones. A mark-paid update (which only changes rows
+-- still 'created'/'failed') therefore either commits first (the row is skipped) or waits until the blanking commits.
+create or replace function public.card_redact_expired(p_cutoff timestamptz, p_pay_ids uuid[], p_verified_after timestamptz)
+returns integer language plpgsql security invoker set search_path = public as $$
+declare r record; n integer := 0;
+begin
+  if p_cutoff is null or p_verified_after is null or p_pay_ids is null or coalesce(array_length(p_pay_ids, 1), 0) > 100 then
+    raise exception 'card_redact_expired: bad arguments';
+  end if;
+  for r in
+    select q.id, q.upay_payment_id from public.adhd_payment_requests q
+     where q.upay_payment_id = any(p_pay_ids) and q.payment_method = 'card' and q.status = 'card_expired'
+       and q.card_redacted_at is null and q.booking_token_hash is null and q.updated_at < p_cutoff
+     order by q.updated_at
+     for update skip locked
+  loop
+    perform 1 from public.upay_payments u
+     where u.id = r.upay_payment_id and u.target_id = r.id and u.purpose = 'adhd_payment' and u.status in ('created','failed')
+       and u.last_verify_at >= p_verified_after and u.raw_lookup -> 'decision' ->> 'reason' in ('no_transaction','declined')
+     for update;
+    if found then
+      update public.adhd_payment_requests
+         set child_name = '', child_id = '', parent_name = '', phone = '', card_pair_hash = null, card_redacted_at = now()
+       where id = r.id;
+      n := n + 1;
+    end if;
+  end loop;
+  return n;
+end $$;
+revoke all on function public.card_redact_expired(timestamptz, uuid[], timestamptz) from public, anon, authenticated;
+grant execute on function public.card_redact_expired(timestamptz, uuid[], timestamptz) to service_role;
+
 -- RLS unchanged on the existing tables: both stay service-role only.

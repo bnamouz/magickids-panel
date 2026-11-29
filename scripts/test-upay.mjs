@@ -689,10 +689,61 @@ test('retention: blanks only card attempts expired unpaid for 30+ days; late-pai
   await assert.rejects(()=>pg.query("update adhd_payment_requests set status='approved', booking_token_hash=repeat('b',64) where id=$1",[e1.r.id])); // schema forbids approving a blanked row
   await assert.rejects(()=>pg.query("update adhd_payment_requests set child_name='' where id=$1",[e2.r.id])); // blank only with card_redacted_at
   await assert.rejects(()=>pg.query("update adhd_payment_requests set card_redacted_at=now(), child_name='' where child_id='392000005'")); // never bank rows
+  // The staff queue marks a post-redaction payment: details deleted, identify the payer in UPAY, no link from this row.
+  const det=(await card.loadCardDetails([e1.r.id]))[e1.r.id]; assert.equal(det.redacted,true); assert.equal(det.reference,e1.c.reference); assert.ok(det.cashierId);
+  const page=fs.readFileSync('app/admin/adhd-payments/page.tsx','utf8');
+  assert.match(page,/detail\?\.redacted && <p role="note"[^>]*>\{labels\.adminCardOrphanNote\}/); assert.match(page,/noLink=\{!!detail\?\.redacted\}/);
+  assert.match(page,/base\(\)\.in\('status', \['pending', 'card_review'\]\)/); // waiting rows fetched on their own, never pushed out by newer rows
+  assert.match(fs.readFileSync('components/admin/PaymentReview.tsx','utf8'),/\{!noLink && \(canReview/);
+  assert.match(fs.readFileSync('lib/booking/payment-copy.ts','utf8'),/adminCardOrphanNote: 'פרטי הבקשה נמחקו לפי מדיניות שמירת המידע לפני שהתשלום התקבל\. לפני הטיפול יש לזהות את המשלם\/ת במסוף UPAY לפי מספר העסקה, האסמכתה או שניהם; משורה זו לא ניתן לשלוח קישור\.'/);
   // Limit reset requires its audit entry.
   await pg.exec('alter table audit_log rename to audit_log_x');
   try { const r=await card.resetCardLimits('+972503920001','392000001',{secret:SECRET}); assert.deepEqual(r,{ok:false,error:'audit'}); } finally { await pg.exec('alter table audit_log_x rename to audit_log'); }
   assert.ok((await pg.query("select count(*)::int n from card_ingress_hits where bucket like 'pair:%'")).rows[0].n>=1);
+  await clearIngress();
+});
+
+test('retention: fresh UPAY lookup before blanking; paid-at-UPAY, unavailable and interleaved payments are never blanked', async () => {
+  await clearIngress();
+  const mk=async(childId,phone)=>{const c=await card.createCardCheckout(input({childId,phone}),ctx());const r=await reqRow(c.reference);
+    await pg.query("update adhd_payment_requests set status='card_expired', updated_at=now()-interval '33 days' where id=$1",[r.id]);return {c,r};};
+  const kept=async(x)=>{const r=await reqRow(x.c.reference); return r.card_redacted_at===null && r.phone!=='';};
+  // Stale local state: still 'created' here, but UPAY has the payment (callback lost, outside every other horizon).
+  const st=await mk('392100001','+972503921001'); upayTx.push(paidTx(st.c.reference));
+  // Lookup unavailable for one reference.
+  const un=await mk('392100002','+972503921002');
+  // Not final at UPAY (ambiguous).
+  const pe=await mk('392100003','+972503921003'); upayTx.push(paidTx(pe.c.reference,{transferstatus:'P'}));
+  // Declined only: counts as unpaid.
+  const dc=await mk('392100004','+972503921004'); upayTx.push(paidTx(dc.c.reference,{transferstatus:'R'}));
+  const before=calls.n, n=sent.length;
+  const down=async(u,init)=>{const msgs=JSON.parse(new URLSearchParams(init.body).get('msgs'));if(msgs[1].request.parameters.paymentdetails===un.c.reference)return new Response('x',{status:503});return perRef(u,init);};
+  const out=await card.reconcileCardPayments({fetchImpl:down});
+  assert.ok(calls.n-before>=3,'fresh lookups made');
+  assert.ok(await kept(st)); const s1=await reqRow(st.c.reference); assert.equal(s1.status,'approved'); assert.equal(sent.length-n,1); // normal fulfilment
+  assert.ok(await kept(un)); assert.equal((await reqRow(un.c.reference)).status,'card_expired');
+  assert.ok(await kept(pe));
+  assert.equal(await kept(dc),false); assert.equal((await reqRow(dc.c.reference)).phone,'');
+  assert.ok(out.retention_skipped>=2); assert.equal(out.errors,0);
+  // Unavailable lookup: retried on a later run and blanked once UPAY answers "no transaction".
+  await pg.query("update upay_payments set last_verify_at=null where reference=$1",[un.c.reference]);
+  await card.reconcileCardPayments(); assert.equal(await kept(un),false);
+  // Interleaving: the payment is marked paid after this run's lookup but before the blanking call; the locked re-check skips it.
+  const il=await mk('392100005','+972503921005');
+  const realRpc=db.rpc;
+  db.rpc=async(fn,args)=>{ if(fn==='card_redact_expired') await pg.query("update upay_payments set status='paid', upay_cashierid='894000005', paid_at=now(), verified_at=now() where reference=$1 and status in ('created','failed')",[il.c.reference]); return realRpc.call(db,fn,args); };
+  try { const o2=await card.reconcileCardPayments(); assert.equal(o2.redacted,0); } finally { db.rpc=realRpc; }
+  assert.ok(await kept(il));
+  // Direct guard checks: a lookup from before this run, or a non-unpaid lookup reason, is not enough.
+  const g2=await mk('392100006','+972503921006'); const cut=new Date(Date.now()-card.CARD_RETENTION_MS).toISOString();
+  const pid=(await get(g2.c.reference)).id;
+  await pg.query(`update upay_payments set last_verify_at=now()-interval '1 hour', raw_lookup='{"decision":{"status":"pending","reason":"no_transaction"}}' where id=$1`,[pid]);
+  assert.equal((await pg.query('select public.card_redact_expired($1,$2::uuid[],now()-interval \'1 minute\') n',[cut,[pid]])).rows[0].n,0);
+  await pg.query(`update upay_payments set last_verify_at=now(), raw_lookup='{"decision":{"status":"pending","reason":"not_final"}}' where id=$1`,[pid]);
+  assert.equal((await pg.query('select public.card_redact_expired($1,$2::uuid[],now()-interval \'1 minute\') n',[cut,[pid]])).rows[0].n,0);
+  await pg.query(`update upay_payments set raw_lookup='{"decision":{"status":"pending","reason":"no_transaction"}}' where id=$1`,[pid]);
+  assert.equal((await pg.query('select public.card_redact_expired($1,$2::uuid[],now()-interval \'1 minute\') n',[cut,[pid]])).rows[0].n,1);
+  const mig=fs.readFileSync('supabase/migrations/20261130090000_adhd_card_payments.sql','utf8'); assert.match(mig,/in \('no_transaction','declined'\)\n\s+for update;/);
   await clearIngress();
 });
 

@@ -13,9 +13,16 @@ export default async function Page() {
   const staff = await getCurrentStaff();
   if (!staff) redirect('/admin/login');
   if (!['admin', 'assistant'].includes(staff.role)) return <section className="card"><h1 className="text-2xl font-bold text-teal-800">אימות תשלומים לקשב</h1><p className="mt-2">הדף זמין למנהל ולמזכירות בלבד.</p></section>;
-  const r = await getSupabaseAdmin().from('adhd_payment_requests').select('id,visit_type,fund,moxo,amount_ils,payment_method,child_name,child_id,parent_name,phone,status,review_note,created_at,reviewed_at,booked_at,booking_token_expires_at').not('status', 'in', `(${ADMIN_HIDDEN_STATUSES.join(',')})`).order('created_at', { ascending: false }).limit(300);
+  const cols = 'id,visit_type,fund,moxo,amount_ils,payment_method,child_name,child_id,parent_name,phone,status,review_note,created_at,reviewed_at,booked_at,booking_token_expires_at';
+  const base = () => getSupabaseAdmin().from('adhd_payment_requests').select(cols).not('status', 'in', `(${ADMIN_HIDDEN_STATUSES.join(',')})`);
+  // Rows waiting for staff are fetched on their own, so an old one (e.g. a late card payment) is never pushed out by newer rows.
+  const [w, rest] = await Promise.all([
+    base().in('status', ['pending', 'card_review']).order('created_at', { ascending: true }).limit(300),
+    base().not('status', 'in', '(pending,card_review)').order('created_at', { ascending: false }).limit(300),
+  ]);
+  const r = { error: w.error || rest.error };
   const waiting = (status: string) => status === 'pending' || status === 'card_review';
-  const rows = (r.data ?? []).sort((a, b) => Number(waiting(b.status)) - Number(waiting(a.status)));
+  const rows = [...(w.data ?? []), ...(rest.data ?? [])];
   const ids = rows.filter((row) => row.payment_method === 'card').map((row) => row.id);
   const [cardDetails, attempts] = await Promise.all([loadCardDetails(ids), loadRecentCardAttempts()]);
   const fmt = (d: string | null) => d ? new Date(d).toLocaleString('he-IL', { timeZone: 'Asia/Jerusalem', dateStyle: 'short', timeStyle: 'short' }) : '';
@@ -42,12 +49,14 @@ export default async function Page() {
       {x.review_note && <p className="text-sm text-slate-600">הערה: {x.review_note}</p>}
       {detail && <dl className="flex flex-wrap gap-x-5 gap-y-2 rounded-lg bg-slate-50 p-3 text-sm tabular-nums">
         {detail.paidAt && <div><dt className="text-slate-600">מועד תשלום</dt><dd className="font-bold">{fmt(detail.paidAt)}</dd></div>}
+        {detail.redacted && <div><dt className="text-slate-600">{labels.adminUpayReference}</dt><dd className="font-bold"><bdi dir="ltr">{detail.reference}</bdi></dd></div>}
         {detail.cashierId && <div><dt className="text-slate-600">{labels.adminUpayTx}</dt><dd className="font-bold"><bdi dir="ltr">{detail.cashierId}</bdi></dd></div>}
         {detail.last4 && <div><dt className="text-slate-600">{labels.adminLast4} (לפי UPAY)</dt><dd className="font-bold"><bdi dir="ltr">{detail.last4}</bdi></dd></div>}
         {x.status === 'approved' && <div><dt className="text-slate-600">קישור בוואטסאפ</dt><dd className="font-bold">{detail.whatsapp === 'accepted' ? 'נשלח' : 'השליחה לא אומתה'}</dd></div>}
       </dl>}
+      {detail?.redacted && <p role="note" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm font-bold text-amber-900">{labels.adminCardOrphanNote}</p>}
       {linkExpired && <p className="text-sm text-amber-900">{labels.adminLinkExpiredHelp}</p>}
-      <PaymentReview id={x.id} status={x.status} card={card} recheck={card && (x.status === 'card_review' || detail?.whatsapp !== 'accepted')} />
+      <PaymentReview id={x.id} status={x.status} card={card} recheck={card && (x.status === 'card_review' || detail?.whatsapp !== 'accepted')} noLink={!!detail?.redacted} />
     </div>})}</div>
     {attempts.length > 0 && <details className="card space-y-3">
       <summary className="cursor-pointer font-bold text-teal-900">ניסיונות תשלום בכרטיס שלא הושלמו ({attempts.length})</summary>

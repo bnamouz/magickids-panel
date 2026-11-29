@@ -198,6 +198,8 @@ export const cardAdminLabels = {
   adminCard: 'תשלום בכרטיס אשראי',
   adminAutoPaid: 'שולם ואושר אוטומטית',
   adminUpayTx: 'מספר עסקה ב־UPAY',
+  adminUpayReference: 'אסמכתה ב־UPAY',
+  adminCardOrphanNote: 'פרטי הבקשה נמחקו לפי מדיניות שמירת המידע לפני שהתשלום התקבל. לפני הטיפול יש לזהות את המשלם/ת במסוף UPAY לפי מספר העסקה, האסמכתה או שניהם; משורה זו לא ניתן לשלוח קישור.',
   adminLast4: '4 ספרות אחרונות',
   adminRecheck: 'בדיקה חוזרת של התשלום',
   adminAwaitingCard: 'ממתין לתשלום בכרטיס',

@@ -291,22 +291,24 @@ export async function publicStatus(reference: string): Promise<{ status: 'paid' 
 export type CardDetails = {
   reference: string; upayStatus: 'created' | 'paid' | 'failed' | 'mismatch'; cashierId: string | null; last4: string | null; paidAt: string | null;
   autoApproved: boolean; approvedAt: string | null; whatsapp: string | null; reason: string | null; lastCheckAt: string | null;
+  /** Request details were blanked by retention before this payment arrived: identify the payer in the UPAY console. */
+  redacted: boolean;
 };
-export function cardDetails(req: Pick<ReqRow, 'card_approved_at' | 'card_notify_state'>, pay: UpayPaymentRow): CardDetails {
+export function cardDetails(req: Pick<ReqRow, 'card_approved_at' | 'card_notify_state'> & { card_redacted_at?: string | null }, pay: UpayPaymentRow): CardDetails {
   const four = [pay.raw_ipn?.values?.fourdigits, pay.raw_return?.values?.fourdigits].find((v) => typeof v === 'string' && /^\d{4}$/.test(v)) ?? null;
   const lookup = (pay.raw_lookup ?? {}) as { decision?: { reason?: string | null }; error?: string };
   return {
     reference: pay.reference, upayStatus: pay.status, cashierId: pay.upay_cashierid, last4: four, paidAt: pay.paid_at,
     autoApproved: Boolean(req.card_approved_at), approvedAt: req.card_approved_at, whatsapp: req.card_notify_state,
-    reason: lookup.decision?.reason ?? lookup.error ?? null, lastCheckAt: pay.last_verify_at,
+    reason: lookup.decision?.reason ?? lookup.error ?? null, lastCheckAt: pay.last_verify_at, redacted: Boolean(req.card_redacted_at),
   };
 }
 
 /** Admin: card details for the listed request ids (only card rows linked to their UPAY row). */
 export async function loadCardDetails(ids: string[]): Promise<Record<string, CardDetails>> {
   if (!ids.length) return {};
-  const reqs = await db().from(REQ).select('id,upay_payment_id,card_approved_at,card_notify_state').in('id', ids.slice(0, 500)).eq('payment_method', 'card');
-  const rows = (reqs.data ?? []) as Pick<ReqRow, 'id' | 'upay_payment_id' | 'card_approved_at' | 'card_notify_state'>[];
+  const reqs = await db().from(REQ).select('id,upay_payment_id,card_approved_at,card_notify_state,card_redacted_at').in('id', ids.slice(0, 500)).eq('payment_method', 'card');
+  const rows = (reqs.data ?? []) as Pick<ReqRow, 'id' | 'upay_payment_id' | 'card_approved_at' | 'card_notify_state' | 'card_redacted_at'>[];
   const payIds = rows.map((r) => r.upay_payment_id).filter((x): x is string => Boolean(x));
   if (!payIds.length) return {};
   const pays = await db().from(PAY).select('*').in('id', payIds);
@@ -362,30 +364,55 @@ export const RECONCILE = { batch: 20, settleBatch: 25, budgetMs: 40_000, notifyL
 
 /** Abandoned unpaid card attempts keep their personal fields for 30 days after they expired, then they are blanked. */
 export const CARD_RETENTION_MS = 30 * 864e5;
-export const RETENTION_BATCH = 50;
+/** Retention has its own per-run budget of fresh UPAY lookups, separate from the recovery batch (RECONCILE.batch). */
+export const RETENTION_BATCH = 20;
+/** Only these lookup answers count as unpaid for retention: no transaction for the reference, or every one declined. */
+const RETENTION_UNPAID = new Set(['no_transaction', 'declined']);
 
 /**
  * Blanks child name, child ID, parent name and phone ('' + card_redacted_at) on card_expired rows last changed more than
- * CARD_RETENTION_MS ago whose UPAY payment is still unpaid (created / failed). Never paid, mismatch, review, approved,
- * booked or bank/Bit rows; the UPAY rows are kept. The pair hash is cleared too, so the row no longer maps to a parent.
+ * CARD_RETENTION_MS ago, only after a fresh UPAY lookup in this run shows no successful transaction. A lookup that is
+ * unavailable, throttled or not final skips the row (retried on a later run). A payment found paid or mismatched goes
+ * through normal fulfilment instead. The blanking itself (card_redact_expired) locks the request and its UPAY row and
+ * re-checks status, binding and this run's lookup, so a payment marked paid concurrently is never blanked.
+ * Never review, approved, booked or bank/Bit rows; the UPAY rows are kept; the pair hash is cleared.
  */
-async function redactExpired(now: Date, out: { redacted: number; errors: number }, errs: WriteErrors) {
+async function redactExpired(now: Date, out: { redacted: number; errors: number; retention_skipped: number }, errs: WriteErrors, timeLeft: () => boolean, fetchImpl?: typeof fetch) {
   const cutoff = new Date(now.getTime() - CARD_RETENTION_MS).toISOString();
   const q = await db().from(REQ).select('id,upay_payment_id').eq('payment_method', 'card').eq('status', 'card_expired').is('card_redacted_at', null)
-    .lt('updated_at', cutoff).not('upay_payment_id', 'is', null).order('updated_at', { ascending: true }).limit(RETENTION_BATCH);
+    .is('booking_token_hash', null).lt('updated_at', cutoff).not('upay_payment_id', 'is', null).order('updated_at', { ascending: true }).limit(RETENTION_BATCH);
   if (q.error) { out.errors++; return; }
   const rows = (q.data ?? []) as { id: string; upay_payment_id: string }[];
   if (!rows.length) return;
-  const pays = await db().from(PAY).select('id,status,target_id').in('id', rows.map((r) => r.upay_payment_id));
+  const pays = await db().from(PAY).select('*').in('id', rows.map((r) => r.upay_payment_id));
   if (pays.error) { out.errors++; return; }
-  const unpaid = new Set(((pays.data ?? []) as { id: string; status: string; target_id: string | null }[])
-    .filter((p) => p.status === 'created' || p.status === 'failed').map((p) => `${p.target_id}/${p.id}`));
+  const byId = new Map(((pays.data ?? []) as UpayPaymentRow[]).map((p) => [p.id, p]));
+  const runStart = now.toISOString();
+  const verified: string[] = [];
   for (const r of rows) {
-    if (!unpaid.has(`${r.id}/${r.upay_payment_id}`)) continue;
-    const u = await db().from(REQ).update({ child_name: '', child_id: '', parent_name: '', phone: '', card_pair_hash: null, card_redacted_at: now.toISOString() })
-      .eq('id', r.id).eq('payment_method', 'card').eq('status', 'card_expired').is('card_redacted_at', null).is('booking_token_hash', null).lt('updated_at', cutoff).select('id');
-    if (u.error) errs.n++; else if (u.data?.length) out.redacted++;
+    const p = byId.get(r.upay_payment_id);
+    if (!p || p.target_id !== r.id || p.purpose !== 'adhd_payment') { out.retention_skipped++; continue; }
+    if (!timeLeft()) { out.retention_skipped++; continue; }
+    let cur = p;
+    if (p.status === 'created' || p.status === 'failed') {
+      const v = await verifyPayment(p, { force: true, now, fetchImpl }).catch(() => null);
+      if (!v) { out.retention_skipped++; continue; }
+      cur = v.row;
+      const reason = (cur.raw_lookup as { decision?: { reason?: string | null } } | null)?.decision?.reason ?? '';
+      if ((v.outcome === 'pending' || v.outcome === 'failed') && RETENTION_UNPAID.has(reason)) { verified.push(p.id); continue; }
+      if (cur.status !== 'paid' && cur.status !== 'mismatch') { out.retention_skipped++; continue; }
+    }
+    // Paid or mismatched at UPAY: never blanked; normal fulfilment (approval, or staff review).
+    if (cur.status === 'paid' || cur.status === 'mismatch') {
+      const f = await fulfillCardPayment(cur, now, errs).catch(() => ({ outcome: 'error' as const }));
+      if (f.outcome === 'error') out.errors++;
+    } else out.retention_skipped++;
   }
+  if (!verified.length) return;
+  const u = await db().rpc('card_redact_expired', { p_cutoff: cutoff, p_pay_ids: verified, p_verified_after: runStart });
+  if (u.error || typeof u.data !== 'number') { out.errors++; return; }
+  out.redacted += u.data;
+  out.retention_skipped += verified.length - u.data;
 }
 
 /** One run at a time across all servers (a row lease in upay_cron_leases), independent of the scheduler. */
@@ -439,7 +466,7 @@ async function linkedOnly<T extends { id: string; target_id: string | null }>(ro
 export async function reconcileCardPayments(o: { now?: Date; fetchImpl?: typeof fetch } = {}) {
   const now = o.now ?? new Date();
   const started = Date.now();
-  const out = { checked: 0, paid: 0, approved: 0, review: 0, expired: 0, resumed: 0, linked: 0, dropped: 0, errors: 0, redacted: 0, skipped_budget: 0, enabled: true, locked: false };
+  const out = { checked: 0, paid: 0, approved: 0, review: 0, expired: 0, resumed: 0, linked: 0, dropped: 0, errors: 0, redacted: 0, retention_skipped: 0, skipped_budget: 0, enabled: true, locked: false };
   const errs: WriteErrors = { n: 0 };
   if (!upayConfig()) return { ...out, enabled: false };
   const holder = await takeLease(now);
@@ -528,7 +555,7 @@ export async function reconcileCardPayments(o: { now?: Date; fetchImpl?: typeof 
     await ok(db().from('card_ingress_hits').delete().lt('window_start', new Date(now.getTime() - 2 * 864e5).toISOString()), errs);
 
     // 6) Retention: personal fields of card attempts that expired unpaid more than CARD_RETENTION_MS ago are blanked.
-    if (timeLeft()) await redactExpired(now, out, errs);
+    if (timeLeft()) await redactExpired(now, out, errs, timeLeft, o.fetchImpl);
     return out;
   } finally {
     await releaseLease(holder, errs);

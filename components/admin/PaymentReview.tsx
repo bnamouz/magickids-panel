@@ -16,7 +16,7 @@ const RECHECK: Record<string, string> = {
   not_configured: 'חיבור הבדיקה ל־UPAY אינו זמין.',
 };
 
-export default function PaymentReview({ id, status, card = false, recheck = false, recheckOnly = false }: { id: string; status: string; card?: boolean; recheck?: boolean; recheckOnly?: boolean }) {
+export default function PaymentReview({ id, status, card = false, recheck = false, recheckOnly = false, noLink = false }: { id: string; status: string; card?: boolean; recheck?: boolean; recheckOnly?: boolean; noLink?: boolean }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false), [msg, setMsg] = useState(''), [link, setLink] = useState('');
   const [checking, setChecking] = useState(false);
@@ -42,7 +42,7 @@ export default function PaymentReview({ id, status, card = false, recheck = fals
   return <div className="space-y-2">
     <div className="flex flex-wrap gap-2">
       {!card && <button className="btn-ghost" disabled={busy} onClick={() => call('proof')}>צפייה באסמכתה</button>}
-      {(canReview || (!recheckOnly && status === 'approved')) && <button className="btn-primary" disabled={busy} onClick={() => { if (confirm(status === 'approved' ? 'לשלוח להורה קישור חדש? הקישור הקודם יבוטל.' : 'לאשר שהתשלום התקבל ולשלוח להורה קישור לקביעת תור?')) call('approve'); }}>{status === 'approved' ? 'שליחת קישור חדש' : 'אישור תשלום ושליחת קישור'}</button>}
+      {!noLink && (canReview || (!recheckOnly && status === 'approved')) && <button className="btn-primary" disabled={busy} onClick={() => { if (confirm(status === 'approved' ? 'לשלוח להורה קישור חדש? הקישור הקודם יבוטל.' : 'לאשר שהתשלום התקבל ולשלוח להורה קישור לקביעת תור?')) call('approve'); }}>{status === 'approved' ? 'שליחת קישור חדש' : 'אישור תשלום ושליחת קישור'}</button>}
       {canReview && <button className="btn-ghost text-red-700" disabled={busy} onClick={() => { const note = prompt('סיבת הדחייה שתישלח להורה (לא חובה):', card ? '' : 'התשלום לא התקבל בחשבון.'); if (note !== null) call('reject', note); }}>דחייה</button>}
       {card && recheck && <button className="btn-ghost" disabled={busy} onClick={() => call('card_recheck')}>{checking ? cardAdminLabels.adminRecheckBusy : cardAdminLabels.adminRecheck}</button>}
     </div>
