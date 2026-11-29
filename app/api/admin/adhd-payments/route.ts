@@ -20,9 +20,9 @@ export async function POST(req: NextRequest) {
   if ((raw as { action?: unknown } | null)?.action === 'card_limit_reset') {
     const l = limitReset.safeParse(raw);
     if (!l.success) return reply({ error: 'invalid' }, 400);
-    const x = await resetCardLimits(l.data.phone, l.data.childId);
-    if (x.ok) await getSupabaseAdmin().from('audit_log').insert({ actor_id: staff.id, actor_type: 'user', action: 'adhd_card_limit_reset', entity_type: 'adhd_payment_request', entity_id: null, metadata: { buckets: x.buckets } }).then(() => null, () => null);
-    return x.ok ? reply({ ok: true }) : reply({ error: 'unavailable' }, 503);
+    const x = await resetCardLimits(l.data.phone, l.data.childId, { actorId: staff.id });
+    if (x.ok) return reply({ ok: true, cleared: x.cleared });
+    return x.error === 'invalid' ? reply({ error: 'invalid' }, 400) : reply({ error: 'unavailable' }, 503);
   }
   const parsed = body.safeParse(raw);
   if (!parsed.success) return reply({ error: 'invalid' }, 400);
@@ -57,7 +57,7 @@ export async function POST(req: NextRequest) {
     return reply({ ok: true, link: a.link, whatsapp: a.whatsapp });
   }
   if (!['pending', 'card_review'].includes(r.status)) return reply({ error: 'invalid_state' }, 409);
-  const u = await db.from('adhd_payment_requests').update({ status: 'rejected', booking_token_hash: null, reviewed_at: now, reviewed_by: staff.id, review_note: note ?? null, updated_at: now }).eq('id', id).in('status', ['pending', 'card_review']);
+  const u = await db.from('adhd_payment_requests').update({ status: 'rejected', booking_token_hash: null, booking_token_expires_at: null, reviewed_at: now, reviewed_by: staff.id, review_note: note ?? null, updated_at: now }).eq('id', id).in('status', ['pending', 'card_review']);
   if (u.error) return reply({ error: 'unavailable' }, 503);
   const whatsapp = await notifyOnce(`adhd-pay:${id}:rejected`, r.phone, rejectedText(r.language, note), { sender: 'institute' });
   await db.from('audit_log').insert({ actor_id: staff.id, actor_type: 'user', action: 'adhd_payment_rejected', entity_type: 'adhd_payment_request', entity_id: id, metadata: { whatsapp } });

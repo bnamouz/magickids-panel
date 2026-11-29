@@ -28,6 +28,37 @@ alter table public.adhd_payment_requests
   add column if not exists card_notify_id text check (card_notify_id is null or card_notify_id ~ '^adhd-pay:[0-9a-f-]{36}:approved:[0-9a-f]{8}$'),
   add column if not exists card_notify_token text check (card_notify_token is null or (length(card_notify_token) <= 200 and card_notify_token like 'v1.%'));
 
+-- Personal booking links expire 14 days after they were issued (null = issued before this change: never expires).
+alter table public.adhd_payment_requests
+  add column if not exists booking_token_expires_at timestamptz,
+  -- Retention: when the personal fields of an abandoned, unpaid card attempt were blanked.
+  add column if not exists card_redacted_at timestamptz;
+
+-- Retention blanks child name, child ID, parent name and phone to '' on abandoned card attempts. The original column
+-- checks are replaced by the same rules plus "or blanked by retention" (only possible on such a redacted card row).
+do $$
+declare c record;
+begin
+  for c in select conname from pg_constraint
+    where conrelid = 'public.adhd_payment_requests'::regclass and contype = 'c'
+      and conname in ('adhd_payment_requests_child_name_check','adhd_payment_requests_child_id_check',
+                      'adhd_payment_requests_parent_name_check','adhd_payment_requests_phone_check')
+  loop
+    execute format('alter table public.adhd_payment_requests drop constraint %I', c.conname);
+  end loop;
+end $$;
+alter table public.adhd_payment_requests
+  add constraint adhd_payment_requests_child_name_check check (length(child_name) between 2 and 100 or (card_redacted_at is not null and child_name = '')),
+  add constraint adhd_payment_requests_child_id_check check (child_id ~ '^[0-9]{9}$' or (card_redacted_at is not null and child_id = '')),
+  add constraint adhd_payment_requests_parent_name_check check (length(parent_name) between 2 and 100 or (card_redacted_at is not null and parent_name = '')),
+  add constraint adhd_payment_requests_phone_check check (phone ~ '^\+[1-9][0-9]{6,14}$' or (card_redacted_at is not null and phone = ''));
+-- Only unpaid card attempts are ever redacted; a payment arriving later can only send it to staff review (or rejection).
+alter table public.adhd_payment_requests add constraint adhd_payment_requests_card_redacted check (
+  card_redacted_at is null or (payment_method = 'card' and status in ('card_expired','card_review','rejected') and booking_token_hash is null)
+);
+create index if not exists adhd_payment_requests_card_retention on public.adhd_payment_requests (updated_at)
+  where status = 'card_expired' and card_redacted_at is null;
+
 -- Proof files belong to bank/Bit only; card rows never carry one.
 alter table public.adhd_payment_requests add constraint adhd_payment_requests_proof_by_method check (
   (payment_method = 'card' and proof_path is null and proof_type is null)

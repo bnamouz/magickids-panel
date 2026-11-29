@@ -6,13 +6,15 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { notifyOnce } from '@/lib/moxo/notification';
-import { newBookingToken, tokenHash } from '@/lib/booking/payment-tokens';
+import { BOOKING_TOKEN_TTL_DAYS, BOOKING_TOKEN_TTL_MS, newBookingToken, tokenHash } from '@/lib/booking/payment-tokens';
 
-export function approvedText(lang: string, visitType: string, link: string) {
+export function approvedText(lang: string, visitType: string, link: string, days = BOOKING_TOKEN_TTL_DAYS) {
   const assess = visitType === 'assessment';
-  if (lang === 'ar') return `مرحبًا، تم تأكيد الدفع في معهد أطفال السحر. لاختيار موعد ${assess ? 'تشخيص الانتباه والتركيز' : 'زيارة المتابعة'} افتحوا الرابط الشخصي:\n${link}${assess ? '\nلا يمكن تحديد موعد التشخيص قبل إكمال استبيان الأهل واستبيان المعلم؛ سيُطلب منكم لصق رابط الاستبيان. إذا لم يكن لديكم ملف بعد، افتحوا ملفًا واملؤوا الاستبيانات هنا:\nhttps://app.magickidsinstitute.com/register' : ''}`;
-  if (lang === 'en') return `Hello, your payment to Magic Kids Institute was confirmed. To choose a time for the ${assess ? 'ADHD assessment' : 'follow-up visit'}, open your personal link:\n${link}${assess ? '\nThe assessment cannot be booked until the parent and teacher questionnaires are completed; you will be asked to paste the questionnaire link. No file yet? Open one and fill in the questionnaires here:\nhttps://app.magickidsinstitute.com/register' : ''}`;
-  return `שלום, התשלום למכון ילדי הקסם אושר. לבחירת מועד ל${assess ? 'אבחון קשב וריכוז' : 'ביקור המעקב'} פתחו את הקישור האישי:\n${link}${assess ? '\nלא ניתן לקבוע את האבחון לפני השלמת שאלון ההורה ושאלון המורה; בקישור תתבקשו להדביק את קישור השאלון. אם עדיין אין לכם תיק, פתחו תיק ומלאו את השאלונים כאן:\nhttps://app.magickidsinstitute.com/register' : ''}`;
+  // Arabic: يومًا for 11–99, أيام for 3–10.
+  const valid = lang === 'ar' ? `\nالرابط صالح لمدة ${days} ${days >= 3 && days <= 10 ? 'أيام' : 'يومًا'}.` : lang === 'en' ? `\nThe link is valid for ${days} days.` : `\nהקישור בתוקף למשך ${days} ימים.`;
+  if (lang === 'ar') return `مرحبًا، تم تأكيد الدفع في معهد أطفال السحر. لاختيار موعد ${assess ? 'تشخيص الانتباه والتركيز' : 'زيارة المتابعة'} افتحوا الرابط الشخصي:\n${link}${valid}${assess ? '\nلا يمكن تحديد موعد التشخيص قبل إكمال استبيان الأهل واستبيان المعلم؛ سيُطلب منكم لصق رابط الاستبيان. إذا لم يكن لديكم ملف بعد، افتحوا ملفًا واملؤوا الاستبيانات هنا:\nhttps://app.magickidsinstitute.com/register' : ''}`;
+  if (lang === 'en') return `Hello, your payment to Magic Kids Institute was confirmed. To choose a time for the ${assess ? 'ADHD assessment' : 'follow-up visit'}, open your personal link:\n${link}${valid}${assess ? '\nThe assessment cannot be booked until the parent and teacher questionnaires are completed; you will be asked to paste the questionnaire link. No file yet? Open one and fill in the questionnaires here:\nhttps://app.magickidsinstitute.com/register' : ''}`;
+  return `שלום, התשלום למכון ילדי הקסם אושר. לבחירת מועד ל${assess ? 'אבחון קשב וריכוז' : 'ביקור המעקב'} פתחו את הקישור האישי:\n${link}${valid}${assess ? '\nלא ניתן לקבוע את האבחון לפני השלמת שאלון ההורה ושאלון המורה; בקישור תתבקשו להדביק את קישור השאלון. אם עדיין אין לכם תיק, פתחו תיק ומלאו את השאלונים כאן:\nhttps://app.magickidsinstitute.com/register' : ''}`;
 }
 export function rejectedText(lang: string, note?: string) {
   if (lang === 'ar') return `مرحبًا، لم نتمكن من تأكيد الدفع لمعهد أطفال السحر.${note ? ` ${note}` : ''} للاستفسار: واتساب 054-402-0043.`;
@@ -68,7 +70,7 @@ export async function approveRequest(r: ApprovalRow, o: {
     catch { return { ok: false, reason: 'db' }; }
   }
   let q = db.from('adhd_payment_requests').update({
-    status: 'approved', booking_token_hash: hash, reviewed_at: now, reviewed_by: o.actor.id, review_note: o.note ?? null, updated_at: now, ...(o.patch ?? {}), ...durable,
+    status: 'approved', booking_token_hash: hash, booking_token_expires_at: new Date(Date.parse(now) + BOOKING_TOKEN_TTL_MS).toISOString(), reviewed_at: now, reviewed_by: o.actor.id, review_note: o.note ?? null, updated_at: now, ...(o.patch ?? {}), ...durable,
   }).eq('id', r.id).in('status', o.from);
   for (const [k, v] of Object.entries(o.match ?? {})) q = v === null ? q.is(k, null) : q.eq(k, v);
   const u = await q.select('id');

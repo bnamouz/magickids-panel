@@ -360,7 +360,7 @@ test('card create limits: ingress budget before any read or write, per IP, phone
   await assert.rejects(()=>card.createCardCheckout(input({childId:'320000009',phone:'+972502220001'}),ctx()),(e)=>e.code==='rate_limited');
   assert.equal(await rowsFor("phone='+972502220001'"),4);
   // Staff recovery clears that parent's phone/child buckets (not IP/global); the same phone format variants map to one bucket.
-  const reset=await card.resetCardLimits('050-2220001','320000009',SECRET); assert.equal(reset.ok,true); assert.ok(reset.cleared>=2);
+  const reset=await card.resetCardLimits('050-2220001','320000009',{secret:SECRET}); assert.equal(reset.ok,true); assert.ok(reset.cleared>=2);
   assert.equal(reset.buckets.length,3); assert.ok(reset.buckets.every((b)=>/^[a-z]+:[0-9a-f]{12}$/.test(b))); assert.equal(JSON.stringify(reset).includes('2220001'),false);
   await card.createCardCheckout(input({childId:'320000009',phone:'+972502220001'}),ctx());
   // One child, varying phones: the child budget stops it.
@@ -620,6 +620,95 @@ test('unlinked attempts and the run lease: linked or dropped by the reconciler; 
   assert.equal((await card.reconcileCardPayments()).locked,false);
   assert.equal((await pg.query("select expires_at < now() as free from upay_cron_leases")).rows[0].free,true); // released
   await clearIngress();
+});
+
+const checkRoute=compile('app/api/booking/adhd/payment/check/route.ts',{'next/server':{NextResponse:{json:(b,i)=>({body:b,status:i?.status??200})}},'@/lib/supabase':{getSupabaseAdmin:()=>db},'@/lib/booking/payment-tokens':tokens});
+const check=(payToken)=>checkRoute.POST({headers:{get:(n)=>n==='origin'?'https://app.example.test':null},nextUrl:{origin:'https://app.example.test'},json:async()=>({payToken})});
+const tokenOf=(m)=>m.message.match(/#pay=([0-9a-f]{48})/)[1];
+test('booking link expiry: 14 days from approval, boundary, legacy links without expiry, new link restarts it', async () => {
+  await clearIngress();
+  assert.equal(tokens.BOOKING_TOKEN_TTL_DAYS,14); assert.equal(tokens.BOOKING_TOKEN_TTL_MS,14*864e5);
+  const t=new Date('2026-12-01T10:00:00Z');
+  assert.equal(tokens.tokenExpired(t.toISOString(),t),true); assert.equal(tokens.tokenExpired(t.toISOString(),new Date(t.getTime()-1)),false);
+  assert.equal(tokens.tokenExpired(null,t),false); assert.equal(tokens.tokenExpired(undefined,t),false);
+  const c=await card.createCardCheckout(input({childId:'391000001',phone:'+972503910001',language:'he'}),ctx());
+  upayTx.push(paidTx(c.reference)); await returnHit(c.reference);
+  let r=await reqRow(c.reference); const msg=sent.at(-1); const tok=tokenOf(msg);
+  assert.match(msg.message,/הקישור בתוקף למשך 14 ימים\./);
+  const ttl=new Date(r.booking_token_expires_at).getTime()-new Date(r.reviewed_at).getTime(); assert.equal(ttl,14*864e5);
+  assert.equal((await check(tok)).status,200);
+  await pg.query("update adhd_payment_requests set booking_token_expires_at=now()+interval '5 seconds' where id=$1",[r.id]); assert.equal((await check(tok)).status,200);
+  await pg.query("update adhd_payment_requests set booking_token_expires_at=now()-interval '1 millisecond' where id=$1",[r.id]);
+  let x=await check(tok); assert.equal(x.status,410); assert.deepEqual(x.body,{error:'payment_expired'});
+  // Legacy: approved before this change, no expiry: keeps working exactly as before.
+  await pg.query("update adhd_payment_requests set booking_token_expires_at=null where id=$1",[r.id]); assert.equal((await check(tok)).status,200);
+  // A booked row is reported as used, expiry or not.
+  // Staff "send new link" on an expired approved row (same call as the admin route: from 'approved'): new token, 14 days again.
+  await pg.query("update adhd_payment_requests set booking_token_expires_at=now()-interval '1 day' where id=$1",[r.id]);
+  r=await reqRow(c.reference);
+  const a=await approval.approveRequest(r,{from:['pending','approved','card_review'],actor:{id:null,type:'user'},action:'adhd_payment_approved',durable:true});
+  assert.equal(a.ok,true); const r2=await reqRow(c.reference);
+  assert.ok(new Date(r2.booking_token_expires_at).getTime()>Date.now()+13.9*864e5); assert.notEqual(r2.booking_token_hash,r.booking_token_hash);
+  assert.equal((await check(tokenOf(sent.at(-1)))).status,200); assert.equal((await check(tok)).status,403); // old link gone
+  // All three languages carry the validity sentence; Arabic switches to أيام for 3–10.
+  assert.match(approval.approvedText('ar','followup','L'),/الرابط صالح لمدة 14 يومًا\./); assert.match(approval.approvedText('ar','followup','L',7),/لمدة 7 أيام\./);
+  assert.match(approval.approvedText('en','assessment','L'),/L\nThe link is valid for 14 days\.\nThe assessment cannot/);
+  // The booking submit enforces the same rule (source check: lib/booking/server.ts is exercised by the Maccabi/booking suites).
+  const srv=fs.readFileSync('lib/booking/server.ts','utf8');
+  assert.match(srv,/booking_token_expires_at'\)\.eq\('booking_token_hash'/); assert.match(srv,/pr\.data\.status === 'approved' && tokenExpired\(pr\.data\.booking_token_expires_at\)\) throw new BookingError\('payment_expired', 410\)/);
+  const adm=fs.readFileSync('app/api/admin/adhd-payments/route.ts','utf8'); assert.match(adm,/booking_token_expires_at: null/); assert.match(adm,/const from = \['pending', 'approved', 'card_review'\]/);
+});
+
+test('retention: blanks only card attempts expired unpaid for 30+ days; late-paid, review and bank rows untouched', async () => {
+  await clearIngress();
+  assert.equal(card.CARD_RETENTION_MS,30*864e5);
+  const mk=async(childId,phone)=>{const c=await card.createCardCheckout(input({childId,phone}),ctx());return {c,r:await reqRow(c.reference)};};
+  const old=(id,status,days)=>pg.query(`update adhd_payment_requests set status=$2, updated_at=now()-($3||' days')::interval where id=$1`,[id,status,String(days)]);
+  const e1=await mk('392000001','+972503920001'); await old(e1.r.id,'card_expired',31);
+  const e2=await mk('392000002','+972503920002'); await old(e2.r.id,'card_expired',29);
+  const lp=await mk('392000003','+972503920003'); await old(lp.r.id,'card_expired',31);
+  await pg.query("update upay_payments set status='paid', upay_cashierid='893000001', paid_at=now(), verified_at=now() where reference=$1",[lp.c.reference]); // late payment
+  const rv=await mk('392000004','+972503920004'); await pg.query("update upay_payments set status='mismatch' where reference=$1",[rv.c.reference]); await old(rv.r.id,'card_review',31);
+  await pg.query("insert into adhd_payment_requests (id,visit_type,fund,moxo,amount_ils,payment_method,child_name,child_id,parent_name,phone,language,proof_path,proof_type,status,ip_hash,updated_at) values (gen_random_uuid(),'assessment','clalit',false,1416,'bank','bank kid','392000005','bank parent','+972503920005','he','ret.pdf','application/pdf','rejected','h',now()-interval '90 days')");
+  const n=sent.length;
+  const out=await card.reconcileCardPayments(); assert.ok(out.redacted>=1);
+  const g=async(ref)=>reqRow(ref);
+  const x1=await g(e1.c.reference); assert.deepEqual([x1.child_name,x1.child_id,x1.parent_name,x1.phone,x1.card_pair_hash],['','','','',null]); assert.ok(x1.card_redacted_at); assert.equal(x1.status,'card_expired');
+  assert.ok(await get(e1.c.reference),'UPAY row kept');
+  assert.equal((await g(e2.c.reference)).child_name,'ילד בדיקה');
+  const x3=await g(lp.c.reference); assert.equal(x3.card_redacted_at,null); assert.equal(x3.phone,'+972503920003'); assert.equal(x3.status,'approved'); // late payment approved, not blanked
+  const x4=await g(rv.c.reference); assert.equal(x4.card_redacted_at,null); assert.equal(x4.status,'card_review');
+  assert.equal((await pg.query("select child_name from adhd_payment_requests where child_id='392000005'")).rows[0].child_name,'bank kid');
+  assert.equal(sent.length-n,1); // only the late-paid approval
+  // The same parent can start again (pair index and counters unaffected); the admin list and status still work.
+  const again=await card.createCardCheckout(input({childId:'392000001',phone:'+972503920001'}),ctx()); assert.notEqual(again.reference,e1.c.reference);
+  await card.loadRecentCardAttempts(); assert.equal((await card.publicStatus(e1.c.reference)).status,'pending');
+  // A payment that still arrives on a blanked attempt goes to staff review, never a WhatsApp to an empty phone.
+  upayTx.push(paidTx(e1.c.reference)); await pg.query("update upay_payments set last_verify_at=null where reference=$1",[e1.c.reference]); await returnHit(e1.c.reference);
+  assert.equal((await g(e1.c.reference)).status,'card_review'); assert.equal(sent.length-n,1);
+  await assert.rejects(()=>pg.query("update adhd_payment_requests set status='approved', booking_token_hash=repeat('b',64) where id=$1",[e1.r.id])); // schema forbids approving a blanked row
+  await assert.rejects(()=>pg.query("update adhd_payment_requests set child_name='' where id=$1",[e2.r.id])); // blank only with card_redacted_at
+  await assert.rejects(()=>pg.query("update adhd_payment_requests set card_redacted_at=now(), child_name='' where child_id='392000005'")); // never bank rows
+  // Limit reset requires its audit entry.
+  await pg.exec('alter table audit_log rename to audit_log_x');
+  try { const r=await card.resetCardLimits('+972503920001','392000001',{secret:SECRET}); assert.deepEqual(r,{ok:false,error:'audit'}); } finally { await pg.exec('alter table audit_log_x rename to audit_log'); }
+  assert.ok((await pg.query("select count(*)::int n from card_ingress_hits where bucket like 'pair:%'")).rows[0].n>=1);
+  await clearIngress();
+});
+
+test('migrated schema still accepts what the live code (main c461971) writes: bank/Bit proof flow, approve, reject, booking lookup', async () => {
+  const id=(await pg.query('select gen_random_uuid() id')).rows[0].id, id2=(await pg.query('select gen_random_uuid() id')).rows[0].id;
+  for (const [x,m] of [[id,'bank'],[id2,'bit']]) {
+    await pg.query("insert into adhd_payment_requests (id,visit_type,fund,moxo,amount_ils,payment_method,child_name,child_id,parent_name,phone,language,proof_path,proof_type,status,ip_hash) values ($1,'assessment','clalit',false,1416,$2,'ילד','123456782','הורה','+972501234567','he',$3,'image/png','uploading','h')",[x,m,`live/${x}.png`]);
+    await pg.query("update adhd_payment_requests set status='pending', updated_at=now() where id=$1 and status='uploading'",[x]);
+  }
+  await pg.query("update adhd_payment_requests set status='approved', booking_token_hash=$2, reviewed_at=now(), reviewed_by=null, review_note=null, updated_at=now() where id=$1 and status in ('pending','approved')",[id,'c'.repeat(64)]);
+  await pg.query("update adhd_payment_requests set status='approved', booking_token_hash=$2, reviewed_at=now(), updated_at=now() where id=$1 and status in ('pending','approved')",[id,'d'.repeat(64)]); // live "send new link"
+  await pg.query("update adhd_payment_requests set status='rejected', booking_token_hash=null, reviewed_at=now(), updated_at=now() where id=$1 and status='pending'",[id2]);
+  const live=(await pg.query("select id,status,visit_type,booking_id,booking_token_expires_at from adhd_payment_requests where booking_token_hash=$1",['d'.repeat(64)])).rows[0];
+  assert.equal(live.status,'approved'); assert.equal(live.booking_token_expires_at,null); // legacy link: never expires
+  await pg.query("update adhd_payment_requests set status='booked', booking_id=gen_random_uuid(), booked_at=now() where id=$1",[id]);
+  await pg.query("select id,visit_type,fund,moxo,amount_ils,payment_method,child_name,child_id,parent_name,phone,status,review_note,created_at,reviewed_at,booked_at from adhd_payment_requests where status<>'uploading' order by created_at desc limit 300");
 });
 
 test('admin card re-check: trusted path, approves a found payment, reports details; not for bank rows', async () => {

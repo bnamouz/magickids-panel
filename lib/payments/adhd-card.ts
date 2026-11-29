@@ -87,13 +87,17 @@ async function takeIngress(ipHash: string, k: ReturnType<typeof bucketKeys>) {
 }
 
 /** Staff recovery: clears the phone, child and phone+child buckets of one parent (not the IP or global ones). */
-export async function resetCardLimits(rawPhone: string, childId: string, secret = process.env.BOOKING_HASH_SECRET) {
+export async function resetCardLimits(rawPhone: string, childId: string, o: { secret?: string; actorId?: string | null } = {}) {
+  const secret = o.secret ?? process.env.BOOKING_HASH_SECRET;
   const phone = normalizePhone(rawPhone);
-  if (!phone || !/^[0-9]{9}$/.test(childId) || !secret || secret.length < 32) return { ok: false as const };
+  if (!phone || !/^[0-9]{9}$/.test(childId) || !secret || secret.length < 32) return { ok: false as const, error: 'invalid' as const };
   const k = bucketKeys(secret, phone, childId);
+  // Audit first and required: short prefixes of the bucket keys (HMACs, no raw phone or ID). No audit, no reset.
+  const buckets = [k.phone, k.child, k.pair].map((b) => b.slice(0, b.indexOf(':') + 13));
+  const audit = await db().from('audit_log').insert({ actor_id: o.actorId ?? null, actor_type: 'user', action: 'adhd_card_limit_reset', entity_type: 'adhd_payment_request', entity_id: null, metadata: { buckets } });
+  if (audit.error) return { ok: false as const, error: 'audit' as const };
   const d = await db().from('card_ingress_hits').delete().in('bucket', [k.phone, k.child, k.pair]).select('bucket');
-  // Audit: short prefixes of the cleared bucket keys (HMACs, no raw phone or ID), enough to match them to later hits.
-  return d.error ? { ok: false as const } : { ok: true as const, buckets: [k.phone, k.child, k.pair].map((b) => b.slice(0, b.indexOf(':') + 13)), cleared: (d.data ?? []).length };
+  return d.error ? { ok: false as const, error: 'db' as const } : { ok: true as const, buckets, cleared: (d.data ?? []).length };
 }
 
 /** Grace for a just-inserted attempt whose UPAY row is still being created by another request. */
@@ -181,7 +185,7 @@ async function recoverUnlinked(r: { id: string }, now: Date) {
 type ReqRow = {
   id: string; status: string; payment_method: string; visit_type: 'assessment' | 'followup'; moxo: boolean; amount_ils: number | null; language: string; phone: string;
   child_name: string; upay_payment_id: string | null; card_approved_at: string | null; card_notify_state: string | null; card_notify_claimed_at: string | null;
-  booking_token_hash: string | null; created_at: string; card_notify_id: string | null; card_notify_token: string | null;
+  booking_token_hash: string | null; created_at: string; card_notify_id: string | null; card_notify_token: string | null; card_redacted_at: string | null;
 };
 const NOTIFY_STATES = ['pending', 'accepted', 'failed', 'unknown', 'not_configured', 'unavailable'];
 export const notifyState = (s: string) => (NOTIFY_STATES.includes(s) ? s : 'unknown');
@@ -189,17 +193,25 @@ export const notifyState = (s: string) => (NOTIFY_STATES.includes(s) ? s : 'unkn
 const RESUMABLE = ['unavailable', 'pending'];
 
 /** Records the outcome of the approval WhatsApp; the sealed token is dropped once the send is final. */
-export async function recordCardNotice(id: string, tokenHash: string, result: string) {
+/** Failed persistence writes of one run (counted into the reconciler's errors). */
+export type WriteErrors = { n: number };
+const ok = async (q: PromiseLike<{ error: unknown }>, errs?: WriteErrors) => {
+  const r = await Promise.resolve(q).catch((e: unknown) => ({ error: e }));
+  if (r.error && errs) errs.n++;
+  return !r.error;
+};
+
+export async function recordCardNotice(id: string, tokenHash: string, result: string, errs?: WriteErrors) {
   if (RESUMABLE.includes(result)) return 'pending';
   const state = notifyState(result);
-  await db().from(REQ).update({ card_notify_state: state, card_notify_token: null, card_notify_claimed_at: null })
-    .eq('id', id).eq('booking_token_hash', tokenHash).eq('card_notify_state', 'pending').then(() => null, () => null);
+  await ok(db().from(REQ).update({ card_notify_state: state, card_notify_token: null, card_notify_claimed_at: null })
+    .eq('id', id).eq('booking_token_hash', tokenHash).eq('card_notify_state', 'pending'), errs);
   return state;
 }
 
 /** Marks the UPAY row as settled for its request, so the reconciler stops looking at it. */
-async function settle(payId: string, now: Date) {
-  await db().from(PAY).update({ target_settled_at: now.toISOString() }).eq('id', payId).is('target_settled_at', null).then(() => null, () => null);
+async function settle(payId: string, now: Date, errs?: WriteErrors) {
+  await ok(db().from(PAY).update({ target_settled_at: now.toISOString() }).eq('id', payId).is('target_settled_at', null), errs);
 }
 
 export type FulfillOutcome = 'approved' | 'already_approved' | 'review' | 'not_paid' | 'not_adhd' | 'not_found' | 'error';
@@ -208,13 +220,13 @@ export type FulfillOutcome = 'approved' | 'already_approved' | 'review' | 'not_p
  * Brings the request in line with its verified UPAY row. Safe to call any number of times, concurrently, from return,
  * IPN, the status poll, the reconciler and the staff re-check: the conditional update lets exactly one caller approve.
  */
-export async function fulfillCardPayment(pay: Pick<UpayPaymentRow, 'id' | 'purpose' | 'status' | 'target_id' | 'expected_amount' | 'reference' | 'upay_cashierid'>, now = new Date()): Promise<{ outcome: FulfillOutcome; request: ReqRow | null; whatsapp?: string }> {
-  const f = await fulfillInner(pay, now);
-  if ((pay.status === 'paid' || pay.status === 'mismatch') && ['approved', 'already_approved', 'review', 'not_found'].includes(f.outcome)) await settle(pay.id, now);
+export async function fulfillCardPayment(pay: Pick<UpayPaymentRow, 'id' | 'purpose' | 'status' | 'target_id' | 'expected_amount' | 'reference' | 'upay_cashierid'>, now = new Date(), errs?: WriteErrors): Promise<{ outcome: FulfillOutcome; request: ReqRow | null; whatsapp?: string }> {
+  const f = await fulfillInner(pay, now, errs);
+  if ((pay.status === 'paid' || pay.status === 'mismatch') && ['approved', 'already_approved', 'review', 'not_found'].includes(f.outcome)) await settle(pay.id, now, errs);
   return f;
 }
 
-async function fulfillInner(pay: Pick<UpayPaymentRow, 'id' | 'purpose' | 'status' | 'target_id' | 'expected_amount' | 'reference' | 'upay_cashierid'>, now: Date): Promise<{ outcome: FulfillOutcome; request: ReqRow | null; whatsapp?: string }> {
+async function fulfillInner(pay: Pick<UpayPaymentRow, 'id' | 'purpose' | 'status' | 'target_id' | 'expected_amount' | 'reference' | 'upay_cashierid'>, now: Date, errs?: WriteErrors): Promise<{ outcome: FulfillOutcome; request: ReqRow | null; whatsapp?: string }> {
   if (pay.purpose !== 'adhd_payment' || !pay.target_id) return { outcome: 'not_adhd', request: null };
   const got = await db().from(REQ).select('*').eq('id', pay.target_id).maybeSingle();
   if (got.error) return { outcome: 'error', request: null };
@@ -235,6 +247,8 @@ async function fulfillInner(pay: Pick<UpayPaymentRow, 'id' | 'purpose' | 'status
   if (pay.status === 'mismatch') return open.includes(r.status) ? toReview() : { outcome: 'review', request: r };
   if (pay.status !== 'paid') return { outcome: 'not_paid', request: r };
   if (!open.includes(r.status)) return { outcome: r.card_approved_at ? 'already_approved' : 'review', request: r };
+  // Personal fields already removed by retention: there is no phone to send a link to; staff decide.
+  if (r.card_redacted_at) return toReview();
   // The amount snapshot must still match the server price for this visit, and the UPAY row's expected amount.
   const price = amountFor(r.visit_type, r.visit_type === 'assessment' && r.moxo);
   if (price === null || r.amount_ils !== price || toAgorot(pay.expected_amount) !== price * 100) return toReview();
@@ -244,7 +258,7 @@ async function fulfillInner(pay: Pick<UpayPaymentRow, 'id' | 'purpose' | 'status
     patch: { card_approved_at: at }, metadata: { upay_reference: pay.reference, upay_cashierid: pay.upay_cashierid }, now, durable: true,
   });
   if (!a.ok) return a.reason === 'state' ? { outcome: 'already_approved', request: r } : { outcome: 'error', request: r };
-  const state = await recordCardNotice(r.id, a.tokenHash, a.whatsapp);
+  const state = await recordCardNotice(r.id, a.tokenHash, a.whatsapp, errs);
   return { outcome: 'approved', request: { ...r, status: 'approved', card_notify_state: state }, whatsapp: state };
 }
 
@@ -346,6 +360,34 @@ export function reconcileDue(pay: Pick<UpayPaymentRow, 'created_at' | 'last_veri
  */
 export const RECONCILE = { batch: 20, settleBatch: 25, budgetMs: 40_000, notifyLeaseMs: 2 * 60_000, leaseMs: 90_000, paidLookbackMs: 7 * 864e5 } as const;
 
+/** Abandoned unpaid card attempts keep their personal fields for 30 days after they expired, then they are blanked. */
+export const CARD_RETENTION_MS = 30 * 864e5;
+export const RETENTION_BATCH = 50;
+
+/**
+ * Blanks child name, child ID, parent name and phone ('' + card_redacted_at) on card_expired rows last changed more than
+ * CARD_RETENTION_MS ago whose UPAY payment is still unpaid (created / failed). Never paid, mismatch, review, approved,
+ * booked or bank/Bit rows; the UPAY rows are kept. The pair hash is cleared too, so the row no longer maps to a parent.
+ */
+async function redactExpired(now: Date, out: { redacted: number; errors: number }, errs: WriteErrors) {
+  const cutoff = new Date(now.getTime() - CARD_RETENTION_MS).toISOString();
+  const q = await db().from(REQ).select('id,upay_payment_id').eq('payment_method', 'card').eq('status', 'card_expired').is('card_redacted_at', null)
+    .lt('updated_at', cutoff).not('upay_payment_id', 'is', null).order('updated_at', { ascending: true }).limit(RETENTION_BATCH);
+  if (q.error) { out.errors++; return; }
+  const rows = (q.data ?? []) as { id: string; upay_payment_id: string }[];
+  if (!rows.length) return;
+  const pays = await db().from(PAY).select('id,status,target_id').in('id', rows.map((r) => r.upay_payment_id));
+  if (pays.error) { out.errors++; return; }
+  const unpaid = new Set(((pays.data ?? []) as { id: string; status: string; target_id: string | null }[])
+    .filter((p) => p.status === 'created' || p.status === 'failed').map((p) => `${p.target_id}/${p.id}`));
+  for (const r of rows) {
+    if (!unpaid.has(`${r.id}/${r.upay_payment_id}`)) continue;
+    const u = await db().from(REQ).update({ child_name: '', child_id: '', parent_name: '', phone: '', card_pair_hash: null, card_redacted_at: now.toISOString() })
+      .eq('id', r.id).eq('payment_method', 'card').eq('status', 'card_expired').is('card_redacted_at', null).is('booking_token_hash', null).lt('updated_at', cutoff).select('id');
+    if (u.error) errs.n++; else if (u.data?.length) out.redacted++;
+  }
+}
+
 /** One run at a time across all servers (a row lease in upay_cron_leases), independent of the scheduler. */
 async function takeLease(now: Date) {
   const holder = randomUUID();
@@ -354,8 +396,8 @@ async function takeLease(now: Date) {
   if (u.error) throw new Error('lease_unavailable');
   return u.data?.length ? holder : null;
 }
-async function releaseLease(holder: string) {
-  await db().from('upay_cron_leases').update({ expires_at: new Date(0).toISOString() }).eq('name', 'upay-reconcile').eq('holder', holder).then(() => null, () => null);
+async function releaseLease(holder: string, errs: WriteErrors) {
+  await ok(db().from('upay_cron_leases').update({ expires_at: new Date(0).toISOString() }).eq('name', 'upay-reconcile').eq('holder', holder), errs);
 }
 
 /** Unpaid ADHD rows that are due for a check, selected in the database (never "first N, then filter"), least recently checked first. */
@@ -397,7 +439,8 @@ async function linkedOnly<T extends { id: string; target_id: string | null }>(ro
 export async function reconcileCardPayments(o: { now?: Date; fetchImpl?: typeof fetch } = {}) {
   const now = o.now ?? new Date();
   const started = Date.now();
-  const out = { checked: 0, paid: 0, approved: 0, review: 0, expired: 0, resumed: 0, linked: 0, dropped: 0, errors: 0, skipped_budget: 0, enabled: true, locked: false };
+  const out = { checked: 0, paid: 0, approved: 0, review: 0, expired: 0, resumed: 0, linked: 0, dropped: 0, errors: 0, redacted: 0, skipped_budget: 0, enabled: true, locked: false };
+  const errs: WriteErrors = { n: 0 };
   if (!upayConfig()) return { ...out, enabled: false };
   const holder = await takeLease(now);
   if (!holder) return { ...out, locked: true };
@@ -423,8 +466,8 @@ export async function reconcileCardPayments(o: { now?: Date; fetchImpl?: typeof 
     if (paid.error) out.errors++;
     for (const p of (paid.data ?? []) as UpayPaymentRow[]) {
       if (!timeLeft()) { out.skipped_budget++; continue; }
-      await db().from(PAY).update({ settle_checked_at: at }).eq('id', p.id).then(() => null, () => null);
-      const f = await fulfillCardPayment(p, now).catch(() => ({ outcome: 'error' as const }));
+      await ok(db().from(PAY).update({ settle_checked_at: at }).eq('id', p.id), errs);
+      const f = await fulfillCardPayment(p, now, errs).catch(() => ({ outcome: 'error' as const }));
       if (f.outcome === 'approved') out.approved++; else if (f.outcome === 'review') out.review++; else if (f.outcome === 'error') out.errors++;
     }
 
@@ -437,9 +480,10 @@ export async function reconcileCardPayments(o: { now?: Date; fetchImpl?: typeof 
     for (const r of (pend.data ?? []) as ReqRow[]) {
       if (!timeLeft()) { out.skipped_budget++; continue; }
       const claim = await db().from(REQ).update({ card_notify_claimed_at: at }).eq('id', r.id).eq('card_notify_state', 'pending').eq('card_notify_claimed_at', r.card_notify_claimed_at as string).select('id');
-      if (claim.error || !claim.data?.length || !r.booking_token_hash) continue;
+      if (claim.error) { out.errors++; continue; }
+      if (!claim.data?.length || !r.booking_token_hash) continue;
       const res = await resumeApprovalNotice(r).catch(() => 'pending');
-      const state = await recordCardNotice(r.id, r.booking_token_hash, res);
+      const state = await recordCardNotice(r.id, r.booking_token_hash, res, errs);
       if (state !== 'pending') out.resumed++;
     }
 
@@ -455,7 +499,7 @@ export async function reconcileCardPayments(o: { now?: Date; fetchImpl?: typeof 
       if (v.outcome === 'lookup_error') out.errors++;
       if (v.row.status === 'paid' || v.row.status === 'mismatch') {
         if (v.row.status === 'paid') out.paid++;
-        const f = await fulfillCardPayment(v.row, now).catch(() => ({ outcome: 'error' as const }));
+        const f = await fulfillCardPayment(v.row, now, errs).catch(() => ({ outcome: 'error' as const }));
         if (f.outcome === 'approved') out.approved++; else if (f.outcome === 'review') out.review++;
       }
     }
@@ -473,7 +517,7 @@ export async function reconcileCardPayments(o: { now?: Date; fetchImpl?: typeof 
       for (const x of oldRows) {
         const pr = byId.get(x.upay_payment_id);
         if (!pr) continue; // payment not readable: never treated as unpaid
-        if (pr && (pr.status === 'paid' || pr.status === 'mismatch')) { if (timeLeft()) await fulfillCardPayment(pr, now).catch(() => null); continue; }
+        if (pr && (pr.status === 'paid' || pr.status === 'mismatch')) { if (timeLeft()) await fulfillCardPayment(pr, now, errs).catch(() => { out.errors++; }); continue; }
         if (pr.status !== 'created' && pr.status !== 'failed') continue;
         const u = await db().from(REQ).update({ status: 'card_expired', updated_at: at }).eq('id', x.id).eq('status', 'awaiting_card').select('id');
         if (u.error) out.errors++; else if (u.data?.length) out.expired++;
@@ -481,10 +525,14 @@ export async function reconcileCardPayments(o: { now?: Date; fetchImpl?: typeof 
     }
 
     // 5) Ingress counters older than two days are useless (the longest window is one day).
-    await db().from('card_ingress_hits').delete().lt('window_start', new Date(now.getTime() - 2 * 864e5).toISOString()).then(() => null, () => null);
+    await ok(db().from('card_ingress_hits').delete().lt('window_start', new Date(now.getTime() - 2 * 864e5).toISOString()), errs);
+
+    // 6) Retention: personal fields of card attempts that expired unpaid more than CARD_RETENTION_MS ago are blanked.
+    if (timeLeft()) await redactExpired(now, out, errs);
     return out;
   } finally {
-    await releaseLease(holder);
+    await releaseLease(holder, errs);
+    out.errors += errs.n;
   }
 }
 
