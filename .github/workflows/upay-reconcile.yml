@@ -1,0 +1,23 @@
+name: upay-reconcile
+# Every 10 minutes: trusted re-check of recent unpaid UPAY card payments (parent closed the tab, IPN lost).
+# Does nothing while UPAY is not configured on the server. Needs the repo secret UPAY_RECONCILE_SECRET (same value as the Vercel env).
+# Without it the server answers 403 and nothing happens.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '*/10 * * * *'
+concurrency:
+  group: upay-reconcile
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  reconcile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Run the reconciliation
+        env:
+          SECRET: ${{ secrets.UPAY_RECONCILE_SECRET }}
+        run: |
+          curl -s -m 70 -X POST -H "x-reconcile-secret: $SECRET" https://app.magickidsinstitute.com/api/cron/upay-reconcile | head -c 400; echo

@@ -5,7 +5,7 @@
 import { getSupabaseAdmin } from '@/lib/supabase';
 import {
   UPAY_REDIRECT_URL, buildHostedFormFields, callbackUrls, decidePayment, isPaymentReference, newPaymentReference,
-  upayConfig, verifyByReference, type UpayTransaction,
+  hasReference, upayConfig, verifyByReference, type UpayTransaction,
 } from '@/lib/payments/upay';
 
 const TABLE = 'upay_payments';
@@ -33,18 +33,25 @@ export type UpayPaymentRow = {
 
 const db = () => getSupabaseAdmin();
 
-/** Creates the row and the hosted-form fields. Throws 'not_configured' while UPAY is off. */
-export async function createPayment(i: { purpose: UpayPurpose; amount: number; description: string; targetId?: string | null; createdBy: string | null; baseUrl: string }) {
+/** Hosted-form fields for an existing reference (also used to hand back the same checkout on a repeated submit). */
+export function hostedForm(i: { reference: string; amount: number; description: string; baseUrl: string; lang?: 'HE' | 'EN' }) {
   const cfg = upayConfig();
   if (!cfg) throw new Error('not_configured');
+  if (!/^https:\/\//.test(i.baseUrl) && !/^http:\/\/localhost(:\d+)?$/.test(i.baseUrl)) throw new Error('invalid_base_url');
+  return { action: UPAY_REDIRECT_URL, fields: buildHostedFormFields({ reference: i.reference, amount: i.amount, description: i.description, lang: i.lang, ...callbackUrls(i.baseUrl, i.reference) }, cfg) };
+}
+
+/** Creates the row and the hosted-form fields. Throws 'not_configured' while UPAY is off. */
+export async function createPayment(i: { purpose: UpayPurpose; amount: number; description: string; targetId?: string | null; createdBy: string | null; baseUrl: string; lang?: 'HE' | 'EN' }) {
+  if (!upayConfig()) throw new Error('not_configured');
   if (!/^https:\/\//.test(i.baseUrl) && !/^http:\/\/localhost(:\d+)?$/.test(i.baseUrl)) throw new Error('invalid_base_url');
   const reference = newPaymentReference();
   const { data, error } = await db().from(TABLE).insert({
     reference, purpose: i.purpose, target_id: i.targetId ?? null, expected_amount: i.amount, currency: 'NIS', status: 'created', created_by: i.createdBy,
   }).select('*').single();
   if (error || !data) throw new Error('db_insert_failed');
-  const fields = buildHostedFormFields({ reference, amount: i.amount, description: i.description, ...callbackUrls(i.baseUrl, reference) }, cfg);
-  return { row: data as UpayPaymentRow, action: UPAY_REDIRECT_URL, fields };
+  const { action, fields } = hostedForm({ reference, amount: i.amount, description: i.description, baseUrl: i.baseUrl, lang: i.lang });
+  return { row: data as UpayPaymentRow, action, fields };
 }
 
 const REF_IN_TEXT = /MK-[A-Z2-7]{10}/;
@@ -119,7 +126,7 @@ export async function verifyPayment(row: UpayPaymentRow, opts: { now?: Date; fet
     return { outcome: r.error === 'not_configured' ? 'not_configured' : 'lookup_error', row: { ...claimed, raw_lookup } };
   }
   const d = decidePayment(row, r.transactions);
-  const observed = 'transaction' in d && d.transaction ? d.transaction : r.transactions.find((t) => t.productdescription.includes(row.reference)) ?? null;
+  const observed = 'transaction' in d && d.transaction ? d.transaction : r.transactions.find((t) => hasReference(t.productdescription, row.reference)) ?? null;
   const lookup = { at, decision: { status: d.status, reason: 'reason' in d ? d.reason : null }, observed_currency: observed ? (observed.currency ? maskText(observed.currency, 10) : null) : undefined, transactions: r.transactions.slice(0, 20).map(txSummary) };
 
   if (d.status === 'paid') {

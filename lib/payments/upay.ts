@@ -167,9 +167,28 @@ export const PAID_STATUSES = ['S'] as const;
 /** Statuses UPAY uses for refused / cancelled / failed transfers. */
 export const FAILED_STATUSES = ['R', 'C', 'N', 'F', 'U'] as const;
 const ACCEPTED_CURRENCIES = new Set(['NIS', 'ILS', '1']);
-/** UPAY is reported to return currency = null for plain shekel charges. Until the live test confirms it, a missing
- *  currency is accepted only for these purposes; any other purpose gets mismatch / currency_unknown. */
+/** UPAY returns currency = null for shekel charges (seen on both live 1 NIS tests). That shows UPAY omits the field, not
+ *  that every null is NIS, so a missing currency is accepted only for the admin test, and for ADHD card payments only when
+ *  the owner sets UPAY_ACCEPT_NULL_CURRENCY=1 (a recorded risk decision: the merchant account is shekel-only). Without
+ *  it a null-currency payment goes to manual review (mismatch / currency_unknown), never auto-approved. */
 export const NULL_CURRENCY_ACCEPTED_FOR: readonly string[] = ['test'];
+export const NULL_CURRENCY_OPT_IN_PURPOSES: readonly string[] = ['adhd_payment'];
+export function nullCurrencyAccepted(purpose: string | undefined, env: Env = process.env) {
+  if (NULL_CURRENCY_ACCEPTED_FOR.includes(purpose ?? '')) return true;
+  return env.UPAY_ACCEPT_NULL_CURRENCY === '1' && NULL_CURRENCY_OPT_IN_PURPOSES.includes(purpose ?? '');
+}
+/** Whole agorot, or null when the value is not a finite positive amount with at most 2 decimals. */
+export function toAgorot(v: number | string | null | undefined): number | null {
+  if (v === null || v === undefined) return null;
+  const text = typeof v === 'number' ? (Number.isFinite(v) ? String(v) : '') : String(v).trim();
+  const m = /^(\d{1,9})(?:\.(\d{1,2})0*)?$/.exec(text);
+  if (!m) return null;
+  const cents = Number(m[1]) * 100 + Number((m[2] ?? '').padEnd(2, '0'));
+  return cents > 0 ? cents : null;
+}
+/** Our reference as a whole word in UPAY's productdescription ("<ref> <description>"). */
+export const hasReference = (description: string, reference: string) =>
+  isPaymentReference(reference) && new RegExp(`(^|\\s)${reference}(\\s|$)`).test(description);
 
 export type Decision =
   | { status: 'paid'; transaction: UpayTransaction }
@@ -178,16 +197,17 @@ export type Decision =
   | { status: 'mismatch'; reason: 'multiple_paid' | 'amount' | 'currency' | 'currency_unknown'; transaction?: UpayTransaction };
 
 /** Pure decision: paid only with exactly one successful transaction carrying our reference, the expected amount and a shekel currency (or none). */
-export function decidePayment(row: { reference: string; expected_amount: number | string; purpose?: string }, transactions: UpayTransaction[]): Decision {
-  const expected = Number(row.expected_amount);
-  const mine = transactions.filter((t) => t.productdescription.includes(row.reference));
+export function decidePayment(row: { reference: string; expected_amount: number | string; purpose?: string }, transactions: UpayTransaction[], opts: { acceptNullCurrency?: boolean } = {}): Decision {
+  const expected = toAgorot(row.expected_amount);
+  const mine = transactions.filter((t) => hasReference(t.productdescription, row.reference));
   if (!mine.length) return { status: 'pending', reason: 'no_transaction' };
   const paid = mine.filter((t) => (PAID_STATUSES as readonly string[]).includes(t.transferstatus ?? ''));
   if (paid.length > 1) return { status: 'mismatch', reason: 'multiple_paid' };
   if (paid.length === 1) {
     const t = paid[0];
-    if (t.amount === null || !Number.isFinite(expected) || Math.abs(t.amount - expected) > 0.004) return { status: 'mismatch', reason: 'amount', transaction: t };
-    if (t.currency === null && !NULL_CURRENCY_ACCEPTED_FOR.includes(row.purpose ?? '')) return { status: 'mismatch', reason: 'currency_unknown', transaction: t };
+    if (expected === null || toAgorot(t.amount) !== expected) return { status: 'mismatch', reason: 'amount', transaction: t };
+    const nullOk = opts.acceptNullCurrency ?? nullCurrencyAccepted(row.purpose);
+    if (t.currency === null && !nullOk) return { status: 'mismatch', reason: 'currency_unknown', transaction: t };
     if (t.currency !== null && !ACCEPTED_CURRENCIES.has(t.currency)) return { status: 'mismatch', reason: 'currency', transaction: t };
     return { status: 'paid', transaction: t };
   }

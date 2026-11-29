@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
 import { collectParams, handleCallback } from '@/lib/payments/upay-service';
+import { afterCallback } from '@/lib/payments/adhd-card';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -35,7 +36,8 @@ async function handle(req: NextRequest) {
   try {
     const contentType = req.headers.get('content-type');
     const body = await readBody(req).catch(() => '');
-    await handleCallback('ipn', { method: req.method, contentType, params: collectParams(req.nextUrl.searchParams, body, contentType) });
+    const r = await handleCallback('ipn', { method: req.method, contentType, params: collectParams(req.nextUrl.searchParams, body, contentType) });
+    await afterCallback(r.row);
   } catch { /* always 200 */ }
   return ok();
 }
