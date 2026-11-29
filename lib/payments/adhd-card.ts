@@ -380,10 +380,14 @@ const RETENTION_UNPAID = new Set(['no_transaction', 'declined']);
 async function redactExpired(now: Date, out: { redacted: number; errors: number; retention_skipped: number }, errs: WriteErrors, timeLeft: () => boolean, fetchImpl?: typeof fetch) {
   const cutoff = new Date(now.getTime() - CARD_RETENTION_MS).toISOString();
   const q = await db().from(REQ).select('id,upay_payment_id').eq('payment_method', 'card').eq('status', 'card_expired').is('card_redacted_at', null)
-    .is('booking_token_hash', null).lt('updated_at', cutoff).not('upay_payment_id', 'is', null).order('updated_at', { ascending: true }).limit(RETENTION_BATCH);
+    .is('booking_token_hash', null).lt('updated_at', cutoff).not('upay_payment_id', 'is', null)
+    .order('card_retention_checked_at', { ascending: true, nullsFirst: true }).order('updated_at', { ascending: true }).limit(RETENTION_BATCH);
   if (q.error) { out.errors++; return; }
   const rows = (q.data ?? []) as { id: string; upay_payment_id: string }[];
   if (!rows.length) return;
+  // Fair rotation: every selected row moves to the back of the queue, so rows that keep being skipped (lookup
+  // unavailable, payment not final) cannot hold back the others.
+  await ok(db().from(REQ).update({ card_retention_checked_at: now.toISOString() }).in('id', rows.map((r) => r.id)), errs);
   const pays = await db().from(PAY).select('*').in('id', rows.map((r) => r.upay_payment_id));
   if (pays.error) { out.errors++; return; }
   const byId = new Map(((pays.data ?? []) as UpayPaymentRow[]).map((p) => [p.id, p]));

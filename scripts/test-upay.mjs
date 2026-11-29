@@ -103,7 +103,7 @@ const db={async rpc(fn,args){try{const ks=Object.keys(args);const r=await pg.que
   const q={select(v='*',o){cols=v;if(o?.head)head=true;if(o?.count)count=true;return q;},insert(v){insert=v;return q;},update(v){updates=v;return q;},delete(){del=true;return q;},
     eq(k,v){filters.push([k,'=',v]);return q;},in(k,v){filters.push([k,'in',v]);return q;},gt(k,v){filters.push([k,'>',v]);return q;},lt(k,v){filters.push([k,'<',v]);return q;},
     is(k,v){filters.push([k,'is',v]);return q;},not(k,op,v){filters.push([k,'not '+op,v]);return q;},
-    order(k,o){order=` order by ${k} ${o?.ascending===false?'desc':'asc'}${o?.nullsFirst?' nulls first':''}`;return q;},limit(n){limit=` limit ${Number(n)}`;return q;},single(){single=true;return q;},maybeSingle(){single=true;return q;},
+    order(k,o){order+=`${order?',':' order by'} ${k} ${o?.ascending===false?'desc':'asc'}${o?.nullsFirst?' nulls first':''}`;return q;},limit(n){limit=` limit ${Number(n)}`;return q;},single(){single=true;return q;},maybeSingle(){single=true;return q;},
     then(res,rej){return (async()=>{try{const p=[];const P=(v)=>{p.push(enc(v));return '$'+p.length;};
       const where=filters.map(([k,op,v])=>op==='in'?(v.length?`${k} in (${v.map(P).join(',')})`:'false'):op==='is'?`${k} is null`:op==='not is'?`${k} is not null`:op==='not in'?`${k} not in (${String(v).replace(/[()]/g,'').split(',').map(P).join(',')})`:`${k}${op}${P(v)}`).join(' and ');
       let sql;
@@ -744,6 +744,24 @@ test('retention: fresh UPAY lookup before blanking; paid-at-UPAY, unavailable an
   await pg.query(`update upay_payments set raw_lookup='{"decision":{"status":"pending","reason":"no_transaction"}}' where id=$1`,[pid]);
   assert.equal((await pg.query('select public.card_redact_expired($1,$2::uuid[],now()-interval \'1 minute\') n',[cut,[pid]])).rows[0].n,1);
   const mig=fs.readFileSync('supabase/migrations/20261130090000_adhd_card_payments.sql','utf8'); assert.match(mig,/in \('no_transaction','declined'\)\n\s+for update;/);
+  await clearIngress();
+});
+
+test('retention: fair rotation, rows that keep being skipped cannot starve later rows', async () => {
+  assert.equal(card.RETENTION_BATCH,20);
+  const blocked=[];
+  for (let i=0;i<20;i++){ await clearIngress(); const c=await card.createCardCheckout(input({childId:String(392200000+i),phone:`+9725039220${String(i).padStart(2,'0')}`}),ctx());
+    const r=await reqRow(c.reference); await pg.query("update adhd_payment_requests set status='card_expired', updated_at=now()-interval '100 days' where id=$1",[r.id]);
+    upayTx.push(paidTx(c.reference,{transferstatus:'P'})); blocked.push(c.reference); }
+  await clearIngress();
+  const last=await card.createCardCheckout(input({childId:'392200099',phone:'+972503922099'}),ctx()); const lr=await reqRow(last.reference);
+  await pg.query("update adhd_payment_requests set status='card_expired', updated_at=now()-interval '34 days' where id=$1",[lr.id]);
+  await card.reconcileCardPayments();
+  assert.notEqual((await reqRow(last.reference)).phone,''); // first run: the 20 oldest
+  for (const ref of blocked) assert.ok((await reqRow(ref)).card_retention_checked_at,'stamped');
+  await card.reconcileCardPayments();
+  const x=await reqRow(last.reference); assert.equal(x.phone,''); assert.ok(x.card_redacted_at); // second run reaches row 21
+  for (const ref of blocked) assert.notEqual((await reqRow(ref)).phone,''); // not-final payments are never blanked
   await clearIngress();
 });
 

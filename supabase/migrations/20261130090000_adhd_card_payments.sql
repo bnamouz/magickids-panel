@@ -32,7 +32,8 @@ alter table public.adhd_payment_requests
 alter table public.adhd_payment_requests
   add column if not exists booking_token_expires_at timestamptz,
   -- Retention: when the personal fields of an abandoned, unpaid card attempt were blanked.
-  add column if not exists card_redacted_at timestamptz;
+  add column if not exists card_redacted_at timestamptz,
+  add column if not exists card_retention_checked_at timestamptz;
 
 -- Retention blanks child name, child ID, parent name and phone to '' on abandoned card attempts. The original column
 -- checks are replaced by the same rules plus "or blanked by retention" (only possible on such a redacted card row).
@@ -56,7 +57,7 @@ alter table public.adhd_payment_requests
 alter table public.adhd_payment_requests add constraint adhd_payment_requests_card_redacted check (
   card_redacted_at is null or (payment_method = 'card' and status in ('card_expired','card_review','rejected') and booking_token_hash is null)
 );
-create index if not exists adhd_payment_requests_card_retention on public.adhd_payment_requests (updated_at)
+create index if not exists adhd_payment_requests_card_retention on public.adhd_payment_requests (card_retention_checked_at nulls first, updated_at)
   where status = 'card_expired' and card_redacted_at is null;
 
 -- Proof files belong to bank/Bit only; card rows never carry one.
