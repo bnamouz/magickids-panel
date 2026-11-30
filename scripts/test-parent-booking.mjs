@@ -111,7 +111,7 @@ try{
   const a=(await pg.query(`select has_table_privilege('${role}','therapist_booking_requests','SELECT') as r,has_function_privilege('${role}','claim_therapy_booking(uuid,uuid,text,uuid)','EXECUTE') as f`)).rows[0];assert.deepEqual(a,{r:false,f:false});
  }pass('RLS and grants: no anonymous or authenticated database access');
  const treatmentSchema=compile('lib/treatments/schema.ts');
- const timeService=compile('lib/therapists/therapist-time.ts',{'@/lib/supabase':{getSupabaseAdmin:()=>db},'@/lib/moxo/notification':{notifyOnce:async()=>'accepted'},'./parent-booking':service,'./workflow':{notifyAssignment:async()=>null}});
+ const timeService=compile('lib/therapists/therapist-time.ts',{'@/lib/supabase':{getSupabaseAdmin:()=>db},'@/lib/moxo/notification':{notifyOnce:async()=>'accepted'},'@/lib/payments/stage3':{parentPayEnabled:()=>false},'./parent-booking':service,'./workflow':{notifyAssignment:async()=>null}});
  const publicRoute=compile('app/api/therapy/[slug]/route.ts',{'@/lib/treatments/schema':treatmentSchema,'@/lib/therapists/parent-booking':{...service,submitBooking:async()=>({received:true})},'@/lib/therapists/therapist-time':timeService});
  const req=(body,origin='https://example.com')=>({ip:'test',headers:new Headers({origin}),nextUrl:new URL('https://example.com/api/therapy/rana'),text:async()=>JSON.stringify(body)});
  const ctx={params:{slug:'rana'}};

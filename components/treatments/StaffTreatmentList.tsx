@@ -32,11 +32,12 @@ const date = (s: string) => new Intl.DateTimeFormat('he-IL', {
   timeZone: 'Asia/Jerusalem', dateStyle: 'medium', timeStyle: 'short',
 }).format(new Date(s));
 
-export default function StaffTreatmentList({ filters, rows, error, history }: {
+export default function StaffTreatmentList({ filters, rows, error, history, canCreatePaymentLink }: {
   filters: TreatmentFilters;
   rows: StaffTreatment[] | null;
   error: boolean;
   history: Record<string, TreatmentChange[]>;
+  canCreatePaymentLink?: boolean;
 }) {
   return <section className="space-y-5">
     <h1 className="text-3xl font-bold text-teal-800">פניות וטיפולים במכון</h1>
@@ -60,6 +61,8 @@ export default function StaffTreatmentList({ filters, rows, error, history }: {
         <p>{row.contact_name} · <a dir="ltr" href={`tel:${row.phone}`}>{row.phone}</a> · <a href={`https://wa.me/${row.phone.replace('+', '')}`} target="_blank" rel="noopener noreferrer">WhatsApp</a></p>
         {row.availability && <p>זמינות המשפחה: {row.availability}</p>}
         {row.status === 'scheduled' && row.scheduled_at && <p className="font-bold text-teal-800">{date(row.scheduled_at)} · {row.duration_minutes} דקות · {row.therapist}</p>}
+        {canCreatePaymentLink && row.status !== 'closed' && <Link prefetch={false} className="btn-ghost inline-flex min-h-11 items-center"
+          href={`/admin/payment-links?treatment=${encodeURIComponent(row.id)}`}>קישור תשלום</Link>}
         <TreatmentChangeHistory changes={history[row.id]} closed={row.status === 'closed'} />
         <RequestControls id={row.id} assigned={row.therapist_id ? row.therapist : null} status={row.status} calendar={row.calendar_sync} />
         <StaffActions id={row.id} status={row.status} assigned={row.therapist_id ? (Array.isArray(row.therapists) ? row.therapists[0] : row.therapists) ?? undefined : undefined} />

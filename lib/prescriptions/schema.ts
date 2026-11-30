@@ -20,7 +20,7 @@ export function validBirthDate(value: string, now = Date.now()): boolean {
 export const renewalSchema = z.object({
   id: z.string().uuid(),
   months: z.enum(['1', '3']).transform(v => (v === '1' ? 1 : 3) as 1 | 3),
-  method: z.enum(['bank', 'bit']),
+  method: z.enum(['bank', 'bit', 'card']),
   patientName: line(2, 100),
   nationalId: nationalIdSchema,
   birthDate: z.string().trim().refine(v => validBirthDate(v)),

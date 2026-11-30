@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { collectParams, handleCallback } from '@/lib/payments/upay-service';
 import { afterCallback } from '@/lib/payments/adhd-card';
+import { settleStage3 } from '@/lib/payments/stage3';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -37,7 +38,7 @@ async function handle(req: NextRequest) {
     const contentType = req.headers.get('content-type');
     const body = await readBody(req).catch(() => '');
     const r = await handleCallback('ipn', { method: req.method, contentType, params: collectParams(req.nextUrl.searchParams, body, contentType) });
-    await afterCallback(r.row);
+    await Promise.allSettled([afterCallback(r.row), settleStage3(r.row)]);
   } catch { /* always 200 */ }
   return ok();
 }

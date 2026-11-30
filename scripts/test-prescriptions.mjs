@@ -177,6 +177,55 @@ function submit(route, { fields = {}, proof = jpeg(), summaries = [], origin = O
   return route.POST(new NextRequest(`${ORIGIN}/api/prescriptions`, { method: 'POST', body: form, headers: { origin } }));
 }
 
+test('card submission stores no proof, keeps summary requirements and cannot re-open via request id', async () => {
+  const before = process.env.BOOKING_HASH_SECRET;
+  process.env.BOOKING_HASH_SECRET = 'fixture-only-'.repeat(4);
+  try {
+    const db = fakeDb();
+    const draftId = randomUUID();
+    let enabled = false, launches = 0;
+    const route = compile('app/api/prescriptions/route.ts', {
+      '@/lib/supabase': { getSupabaseAdmin: () => db },
+      '@/lib/payments/stage3': {
+        prescriptionCardEnabled: () => enabled,
+        paymentBase: (origin) => origin,
+        async createPrescriptionCheckout(id, amount, language) {
+          launches++;
+          assert.equal(id, draftId);
+          assert.equal(amount, 590);
+          assert.equal(language, 'he');
+          await db.from('prescription_renewal_requests').update({ status: 'awaiting_card' }).eq('id', id);
+          return { link: { id }, checkout: { action: 'https://provider.test/fake', fields: {} } };
+        },
+        setPaymentSession(response) { response.cookies.set('fixture', 'issued'); },
+      },
+    });
+    const fields = { id: draftId, method: 'card', months: '3' };
+    assert.equal((await submit(route, { fields, proof: null })).status, 503);
+    enabled = true;
+    assert.equal((await submit(route, { fields })).status, 400);
+    const missing = await submit(route, { fields, proof: null });
+    assert.equal(missing.status, 409);
+    assert.deepEqual(await missing.json(), { error: 'summary_required' });
+    const first = await submit(route, { fields, proof: null, summaries: [pdf()] });
+    assert.equal(first.status, 200);
+    assert.deepEqual(await first.json(), { received: true, checkout: { action: 'https://provider.test/fake', fields: {} } });
+    assert.match(first.headers.get('set-cookie'), /fixture=issued/);
+    const record = db.tables.prescription_renewal_requests[0];
+    assert.equal(record.proof_path, null);
+    assert.equal(record.proof_type, null);
+    assert.deepEqual(record.summary_paths, [`rx/${draftId}/summary-1.pdf`]);
+    const duplicate = await submit(route, { fields, proof: null, summaries: [pdf()] });
+    assert.equal(duplicate.status, 409);
+    assert.deepEqual(await duplicate.json(), { error: 'payment_in_progress' });
+    assert.equal(duplicate.headers.get('set-cookie'), null);
+    assert.equal(launches, 1);
+  } finally {
+    if (before === undefined) delete process.env.BOOKING_HASH_SECRET;
+    else process.env.BOOKING_HASH_SECRET = before;
+  }
+});
+
 test('public request: a known patient needs no summary, anyone else must attach one', async () => {
   const before = process.env.BOOKING_HASH_SECRET; process.env.BOOKING_HASH_SECRET = 'x'.repeat(40);
   try {

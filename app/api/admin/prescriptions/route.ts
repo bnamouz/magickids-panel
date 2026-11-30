@@ -8,7 +8,7 @@ import { issuedText, rejectedText } from '@/lib/prescriptions/messages';
 export const dynamic = 'force-dynamic';
 const reply = (b: unknown, s = 200) => NextResponse.json(b, { status: s, headers: { 'Cache-Control': 'private, no-store' } });
 const body = z.object({
-  action: z.enum(['file', 'issue', 'reject']), id: z.string().uuid(),
+  action: z.enum(['file', 'issue', 'reject', 'close_card_review']), id: z.string().uuid(),
   /** 0 is the payment proof; 1 to 3 are the assessment-summary files. */
   file: z.number().int().min(0).max(3).optional(),
   note: z.string().trim().max(300).refine(v => !/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(v)).optional(),
@@ -27,6 +27,12 @@ export async function POST(req: NextRequest) {
   if (row.error) return reply({ error: 'unavailable' }, 503);
   if (!row.data) return reply({ error: 'not_found' }, 404);
   const r = row.data;
+  if (action === 'close_card_review') {
+    if (r.status !== 'card_review' || r.payment_method !== 'card') return reply({ error: 'invalid_state' }, 409);
+    const closed = await db.rpc('stage3_close_rx_review', { p_id: id, p_actor: staff.id });
+    if (closed.error) return reply({ error: 'unavailable' }, 503);
+    return closed.data === true ? reply({ ok: true }) : reply({ error: 'invalid_state' }, 409);
+  }
   if (action === 'file') {
     const index = parsed.data.file ?? 0, path = index === 0 ? r.proof_path : (r.summary_paths ?? [])[index - 1];
     if (!path) return reply({ error: 'not_found' }, 404);

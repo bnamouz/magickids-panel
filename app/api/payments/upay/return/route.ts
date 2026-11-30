@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { collectParams, handleCallback } from '@/lib/payments/upay-service';
 import { afterCallback } from '@/lib/payments/adhd-card';
+import { isStage3Purpose, paymentLinkForSession, paymentSession, settleStage3 } from '@/lib/payments/stage3';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -10,10 +11,15 @@ export const maxDuration = 30;
 export async function GET(req: NextRequest) {
   const params = collectParams(req.nextUrl.searchParams);
   const r = await handleCallback('return', { method: 'GET', contentType: null, params });
-  const f = await afterCallback(r.row);
+  const f = await afterCallback(r.row).catch(() => null);
+  await settleStage3(r.row).catch(() => { /* verified result can be settled by reconcile */ });
   const lang = ['he', 'ar', 'en'].includes(f?.request?.language ?? '') ? f!.request!.language : 'he';
+  const session = paymentSession(req);
+  const link = r.row && isStage3Purpose(r.row.purpose) && session?.id === r.row.target_id
+    ? await paymentLinkForSession(session).catch(() => null) : null;
   const target = r.row?.purpose === 'test' ? `/admin/upay-test?ref=${encodeURIComponent(r.row.reference)}`
-    : r.row?.purpose === 'adhd_payment' && f?.request ? `/book/adhd/paid?ref=${encodeURIComponent(r.row.reference)}&lang=${lang}` : '/';
+    : r.row?.purpose === 'adhd_payment' && f?.request ? `/book/adhd/paid?ref=${encodeURIComponent(r.row.reference)}&lang=${lang}`
+    : link?.upay_payment_id === r.row?.id && link ? `/pay/status?lang=${link.language}${link.source === 'parent' ? '&from=parent' : ''}` : '/';
   const res = NextResponse.redirect(new URL(target, req.nextUrl.origin), 303);
   res.headers.set('Cache-Control', 'no-store');
   res.headers.set('Referrer-Policy', 'no-referrer');
