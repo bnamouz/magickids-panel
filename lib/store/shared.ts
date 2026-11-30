@@ -3,8 +3,9 @@ export const STORE_LANGS = ['he', 'ar', 'en'] as const;
 export type StoreLang = typeof STORE_LANGS[number];
 export const storeLang = (v: unknown): StoreLang => (v === 'ar' || v === 'en' ? v : 'he');
 
-export const STORE_CATEGORIES = ['educational', 'sensory', 'fine_motor', 'books', 'games', 'other'] as const;
-export type StoreCategory = typeof STORE_CATEGORIES[number];
+/** Collections from the legacy MKS catalog; `category` is free Hebrew text inside a collection (filter by value). */
+export const STORE_COLLECTIONS = ['adhd', 'games', 'baby'] as const;
+export type StoreCollection = typeof STORE_COLLECTIONS[number];
 
 export const ORDER_STATUSES = ['awaiting_payment', 'paid', 'review', 'cancelled', 'ready', 'collected', 'expired'] as const;
 export type OrderStatus = typeof ORDER_STATUSES[number];
@@ -15,14 +16,29 @@ export const ORDER_NUMBER_RE = /^MKS-\d{6}$/;
 export const PICKUP = 'institute_shefaram' as const;
 
 export type PublicProduct = {
-  id: string; slug: string; name: string; description: string;
-  price_agorot: number; category: StoreCategory; age_label: string | null;
+  id: string; slug: string; name: string; description: string;      // localized, fallback he
+  price_agorot: number; collection: StoreCollection; category: string | null;   // category is Hebrew text
+  brand: string | null; model: string | null; players: string | null; pieces: number | null;
+  age_months: number | null; age_label: string | null;               // localized, fallback he
+  manufacturer: string | null; country_of_origin: string | null; warranty: string | null;  // null = not entered
   under3_warning: boolean; in_stock: boolean; images: string[]; demo: boolean;
 };
+/** Business/pickup details from lib/store/business.ts. A value with todo=true is a placeholder (TODO-OWNER). */
+export type BusinessField = { value: string; todo: boolean };
+export type StoreBusiness = {
+  name: BusinessField; legal_name: BusinessField; business_number: BusinessField; address: BusinessField;
+  phone: BusinessField; whatsapp: BusinessField; email: BusinessField;
+  pickup: { he: BusinessField; ar: BusinessField; en: BusinessField }; pickup_hours: BusinessField;
+};
+export type OrderItemView = {
+  name: string; qty: number; unit_agorot: number; line_agorot: number;
+  brand: string | null; model: string | null; manufacturer: string | null; country_of_origin: string | null; warranty: string | null;
+};
+/** Status page = order details document (s.14ג(ב)): business, items with details, price incl. VAT, terms links. */
 export type OrderView = {
-  number: string; status: OrderStatus; payment: OrderPayment;
-  items: { name: string; qty: number; unit_agorot: number; line_agorot: number }[];
-  total_agorot: number; created_at: string; pickup: typeof PICKUP;
+  number: string; status: OrderStatus; payment: OrderPayment; items: OrderItemView[];
+  total_agorot: number; created_at: string; paid_at: string | null; pickup: typeof PICKUP;
+  business: StoreBusiness; terms_url: string; cancel_url: string;
 };
 
 export function formatPrice(agorot: number, lang: StoreLang = 'he') {
