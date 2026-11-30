@@ -4,6 +4,8 @@ import { notifyOnce } from '@/lib/moxo/notification';
 import { BookingError, bookingHash, bookingProfile, treatmentLabels } from './parent-booking';
 import { notifyAssignment } from './workflow';
 import { parentPayEnabled } from '@/lib/payments/stage3';
+import { cancelUrlOrNull } from '@/lib/booking/cancel-tokens';
+import { cancelBlock } from '@/lib/booking/cancel-copy';
 
 /** Reference prices shown to parents (₪, VAT included). COGFUN is only
  *  offered by therapists whose profile pricing lists it. */
@@ -86,11 +88,15 @@ export async function therapistTimeStatus(id: string, token: string) {
   const d = r.data;
   const prof = d.therapist_id ? await db.from('therapist_booking_profiles').select('contact_phone').eq('therapist_id', d.therapist_id).maybeSingle() : null;
   const contact_phone = (prof?.data?.contact_phone as string | null) ?? null;
-  const status = d.status === 'closed' ? 'closed' : d.status === 'scheduled' ? (d.calendar_sync === 'synced' ? 'confirmed' : 'syncing') : 'awaiting_time';
+  // A cancelled appointment returns the request to 'contacted'; the newest change row tells it apart from "no time yet".
+  const last = d.status === 'contacted' ? await db.from('treatment_request_changes').select('kind,actor').eq('request_id', d.id).order('created_at', { ascending: false }).limit(1).maybeSingle() : null;
+  const cancelled = last?.data?.kind === 'cancelled';
+  const status = d.status === 'closed' ? 'closed' : d.status === 'scheduled' ? (d.calendar_sync === 'synced' ? 'confirmed' : 'syncing') : cancelled ? 'cancelled' : 'awaiting_time';
+  const can_cancel = d.status === 'scheduled' && !!d.therapist_id && !!d.scheduled_at && Date.parse(d.scheduled_at) > Date.now();
   const line = (d.availability ?? '').split('\n')[0];
   return { mode: 'therapist_time' as const, id: d.id, status, starts_at: d.scheduled_at, service: line.startsWith(SERVICE_PREFIX) ? line.slice(SERVICE_PREFIX.length) : null, contact_phone,
     ends_at: d.scheduled_at ? new Date(Date.parse(d.scheduled_at) + (d.duration_minutes ?? 0) * 60000).toISOString() : null,
-    duration: d.duration_minutes, created_at: d.created_at };
+    duration: d.duration_minutes, created_at: d.created_at, can_cancel, cancelled_by: cancelled ? ((last?.data?.actor ?? 'staff') as 'parent' | 'therapist' | 'staff') : null };
 }
 
 const fmtDate = (s: string) => new Intl.DateTimeFormat('he-IL-u-nu-latn', { timeZone: 'Asia/Jerusalem', weekday: 'long', day: 'numeric', month: 'numeric', year: 'numeric' }).format(new Date(s));
@@ -105,6 +111,7 @@ export async function notifyTherapistTimeSet(requestId: string, slug?: string) {
     .eq('id', requestId).eq('therapist_id', p.therapist_id).maybeSingle();
   if (r.error || !r.data || r.data.status !== 'scheduled' || r.data.calendar_sync !== 'synced' || !r.data.scheduled_at) return 'skipped';
   const d = r.data, first = p.therapist.name.split(' ')[0];
+  const link = cancelUrlOrNull('treatment', d.id, 'he');
   const price = serviceFor(parsePricing(p.pricing), d);
   const label = price?.label.split(' · ')[0] ?? treatmentLabels(p.therapist.treatments).he;
   const lines = [
@@ -115,7 +122,9 @@ export async function notifyTherapistTimeSet(requestId: string, slug?: string) {
     treatmentConfirmationPaymentLine(),
     `כתובת: ${INSTITUTE_ADDRESS}`,
     `מפה: ${INSTITUTE_MAP}`,
-    `לשינוי או ביטול השיבו להודעה זו או התקשרו ${INSTITUTE_PHONE_DISPLAY}.`,
+    // Copy editor: therapyTimeSetTail.he. Without a link (secret missing) the old contact line stays.
+    ...(link ? [cancelBlock(link, 'he'), `לשינוי מועד השיבו להודעה זו או התקשרו ${INSTITUTE_PHONE_DISPLAY}.`]
+      : [`לשינוי או ביטול השיבו להודעה זו או התקשרו ${INSTITUTE_PHONE_DISPLAY}.`]),
   ].filter(Boolean);
   return notifyOnce(`therapy-time-set:${d.id}:${d.scheduled_at}`, d.phone, lines.join('\n'), { sender: 'institute' });
 }

@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState } from 'react';
 import AvailabilityEditor from './AvailabilityEditor';
 import AppointmentEditor, { appointmentErrors, appointmentResultText, type AppointmentResult } from './AppointmentEditor';
-import TreatmentChangeHistory from './TreatmentChangeHistory';
+import TreatmentChangeHistory, { isParentCancellation } from './TreatmentChangeHistory';
+import { staffCancelLabels } from '@/lib/booking/cancellation-copy';
 import { availabilitySchema } from '@/lib/therapists/schema';
 
 const when = (s: string) => new Intl.DateTimeFormat('he-IL', { timeZone: 'Asia/Jerusalem', dateStyle: 'short', timeStyle: 'short' }).format(new Date(s));
@@ -103,6 +104,8 @@ export default function Portal() {
         <p>ת.ז. הילד/ה: <bdi>{r.national_id ?? 'לא נמסרה'}</bdi></p>
         <p>איש קשר: {r.contact_name} · <a className="underline" href={`tel:${r.phone}`} dir="ltr">{r.phone}</a></p>
         <p>העדפות המשפחה: {r.availability || 'לא צוינו, יש לתאם בשיחה'}</p>
+        {r.status !== 'scheduled' && isParentCancellation(r.changes?.[0]) &&
+          <p className="font-semibold text-slate-700">{staffCancelLabels.cancelledByParent}</p>}
         {r.status === 'scheduled'
           ? <p>נקבע ל־<bdi>{when(r.scheduled_at)}</bdi> · {r.duration_minutes} דקות · {r.calendar_sync === 'synced' ? 'סונכרן ליומן' : 'ממתין לסנכרון ליומן'}</p>
           : <form className="space-y-3" onSubmit={e => {

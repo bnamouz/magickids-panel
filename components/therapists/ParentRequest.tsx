@@ -4,6 +4,8 @@ import {requestBookingId,requestBookingToken,bookingDate,bookingTime,bookingMess
 import './booking.css';
 import NationalIdField from '@/components/NationalIdField';
 import {nationalIdSchema} from '@/lib/shared/national-id';
+import {trackingCancelCopy as cancelText} from '@/lib/booking/cancellation-copy';
+import ParentCancelControl from './ParentCancelControl';
 type Price={key:string;label:string;price:number|null;duration:number|null;note?:string};
 type Props={slug:string;name:string;treatment:string;pricing:Price[];duration:number|null;contactPhone?:string|null};
 const fmtPhone=(p:string)=>p.replace(/^\+972(\d{2})(\d{3})(\d{4})$/,'0$1-$2-$3');
@@ -20,8 +22,11 @@ export default function ParentRequest({slug,name,treatment,pricing,duration,cont
  const chosen=pricing.find(p=>p.key===service);
  const contactNumber=result?.contact_phone??contactPhone??null;
  const proof=useRef({id:'',token:''}),lock=useRef(false);
+ const cancelFeedback=useRef<HTMLParagraphElement>(null),focusCancel=useRef(false);
+ const [cancelWorking,setCancelWorking]=useState(false);
  async function call(body:unknown){const r=await fetch(api,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw new Error(bookingMessages[d.error]||'לא ניתן להשלים כרגע. נסו שוב או פנו למכון.');return d;}
  async function loadStatus(){const d=await call({action:'status',...proof.current});setResult(d);}
+ useEffect(()=>{if(focusCancel.current&&cancelFeedback.current){cancelFeedback.current.focus();focusCancel.current=false;}},[result?.status]);
  useEffect(()=>{
   const hash=new URLSearchParams(location.hash.slice(1)),id=hash.get('id')||'',token=hash.get('token')||'';
   if(id&&token){proof.current={id,token};setTracking(location.href);void loadStatus().catch(e=>setMessage(e.message)).finally(()=>setLoading(false));}
@@ -41,16 +46,21 @@ export default function ParentRequest({slug,name,treatment,pricing,duration,cont
   <section className="rb-intro"><p className="rb-eyebrow">{name} · {treatment}</p><h1>{result?'הבקשה שלכם לטיפול':`בקשת טיפול אצל ${first}`}</h1><p>משאירים פרטים והעדפות, ו{first} קובעת את מועד המפגש בעצמה. לאחר קביעת המועד תקבלו הודעת WhatsApp עם התאריך, השעה והכתובת.</p></section>
   {message&&<p role="alert" className="rb-notice">{message}</p>}
   {loading?<div className="rb-card" role="status">טוען…</div>:result?<section className="rb-card rb-receipt">
-   <span className={'rb-badge '+(result.status==='awaiting_time'?'pending':result.status)}>{statusText[result.status]||result.status}</span>
+   <span className={'rb-badge '+(result.status==='awaiting_time'?'pending':result.status)}>{result.status==='cancelled'?cancelText.statusCancelled:result.status==='cancelling'?cancelText.busy:statusText[result.status]||result.status}</span>
    {result.service&&<p className="rb-service">{result.service}</p>}
-   {result.starts_at?<><h2>{bookingDate(result.starts_at)} · <bdi>{bookingTime(result.starts_at)}–{bookingTime(result.ends_at)}</bdi></h2><p>משך המפגש: {result.duration} דקות · לפי שעון ישראל</p></>:<h2>המועד טרם נקבע</h2>}
+   {result.status!=='cancelled'&&(result.starts_at?<><h2>{bookingDate(result.starts_at)} · <bdi>{bookingTime(result.starts_at)}–{bookingTime(result.ends_at)}</bdi></h2><p>משך המפגש: {result.duration} דקות · לפי שעון ישראל</p></>:<h2>המועד טרם נקבע</h2>)}
    {priceBox}
    {contactNumber&&<div className="rb-selection rb-contact"><p className="rb-eyebrow">יצירת קשר ישירה עם {first}</p><bdi className="rb-contact-number">{fmtPhone(contactNumber)}</bdi><div className="rb-actions"><a className="rb-button" href={`tel:${contactNumber}`}>חיוג</a><a className="rb-button" href={`https://wa.me/${contactNumber.replace('+','')}?text=${encodeURIComponent(`שלום ${first}, פתחתי בקשה דרך אתר ילדי הקסם ואשמח לתאם.`)}`} target="_blank" rel="noopener noreferrer">WhatsApp</a></div><span>אפשר לפנות אליה ישירות לתיאום; הבקשה כבר נמצאת אצלה.</span></div>}
    {result.status==='awaiting_time'&&<p>הבקשה הועברה ל{first}. היא תקבע את התאריך והשעה ביומן{contactNumber?' (אפשר גם לתאם איתה ישירות בטלפון)':' לפי ההעדפות שציינתם'}, ותקבלו הודעת WhatsApp למספר שמסרתם. אין להגיע לפני שנמסר לכם מועד.</p>}
    {result.status==='syncing'&&<p>{first} קבעה מועד; רישום האירוע ביומן מושלם כעת.</p>}
-   {result.status==='confirmed'&&<p>המועד נקבע ונרשם ביומן של {first}. לשינוי או לביטול פנו למכון בטלפון 054-402-0043.</p>}
+   {result.status==='confirmed'&&<p>{(result.can_cancel===true?cancelText.confirmedRequest:cancelText.confirmedRequestShort+' '+cancelText.changeContact).replace('{first}',first)}</p>}
+   {['cancelled','cancelling'].includes(result.status)&&<p ref={cancelFeedback} role="status" tabIndex={-1}>{result.status==='cancelling'?(result.can_cancel===true?cancelText.confirmPending:cancelText.changeContact):result.already?cancelText.already:result.cancelled_by==='parent'?cancelText.cancelled:cancelText.statusCancelled}</p>}
    {result.status==='closed'&&<p>הבקשה נסגרה ואין מועד פעיל. אפשר לשלוח בקשה חדשה או לפנות למכון.</p>}
-   <div className="rb-actions"><button disabled={busy} onClick={()=>void run(loadStatus)}>רענון מצב הבקשה</button>{result.status==='closed'&&<a className="rb-button" href={`/therapy/${slug}`}>בקשה חדשה</a>}</div>
+   <div className="rb-actions"><button disabled={busy||cancelWorking} onClick={()=>void run(loadStatus)}>רענון מצב הבקשה</button>
+    {result.can_cancel===true&&<ParentCancelControl busy={busy} endpoint={api} proof={proof.current}
+     first={first} recovering={result.status==='cancelling'} onWorkingChange={setCancelWorking}
+     onCancelled={already=>{focusCancel.current=true;setResult((prev:any)=>({...prev,status:'cancelled',can_cancel:false,cancelled_by:already?null:'parent',already}));}}/>}
+    {['closed','cancelled'].includes(result.status)&&<a className="rb-button" href={`/therapy/${encodeURIComponent(slug)}`}>{cancelText.newRequest}</a>}</div>
    <label>הקישור האישי למעקב<input dir="ltr" readOnly value={tracking} onFocus={e=>e.currentTarget.select()}/></label><p className="rb-small">שמרו את הקישור במועדפים. הוא אישי; אין להעביר אותו לאחרים.</p>
   </section>:<div className="rb-columns"><section className="rb-card"><h2>איך זה עובד</h2>
    {priceBox}

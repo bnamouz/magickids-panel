@@ -346,6 +346,7 @@ test('treatment price comes from uniquely matched server catalog; reminder link 
   const therapy = compile('lib/therapists/therapist-time.ts', {
     '@/lib/supabase': {}, '@/lib/moxo/notification': {}, '@/lib/payments/stage3': { parentPayEnabled: () => parentEnabled },
     './parent-booking': {}, './workflow': {},
+    '@/lib/booking/cancel-tokens': {}, '@/lib/booking/cancel-copy': {},
   });
   const prices = therapy.parsePricing([
     { key: 'regular', label: 'Demo treatment', price: 99, duration: 45 },

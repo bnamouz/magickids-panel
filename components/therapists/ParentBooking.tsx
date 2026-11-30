@@ -1,6 +1,8 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
 import {requestBookingId,requestBookingToken,bookingDate,bookingTime,bookingMessages,statusLabel} from './booking-ui';
+import {trackingCancelCopy as cancelText} from '@/lib/booking/cancellation-copy';
+import ParentCancelControl from './ParentCancelControl';
 import './booking.css';
 type Slot={start:string;end:string;duration:number;day:string};
 export default function ParentBooking({slug='rana'}:{slug?:string}){
@@ -9,6 +11,8 @@ export default function ParentBooking({slug='rana'}:{slug?:string}){
  const first=who.name.split(' ')[0]; // first name reads naturally in Hebrew sentences
  const [loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[slots,setSlots]=useState<Slot[]>([]),[day,setDay]=useState(''),[selected,setSelected]=useState<Slot|null>(null),[result,setResult]=useState<any>(null),[tracking,setTracking]=useState(''),[patient,setPatient]=useState(''),[contact,setContact]=useState(''),[phone,setPhone]=useState(''),[consent,setConsent]=useState(false),[online,setOnline]=useState(false);
  const proof=useRef({id:'',token:''});
+ const cancelFeedback=useRef<HTMLParagraphElement>(null),focusCancel=useRef(false);
+ const [cancelWorking,setCancelWorking]=useState(false);
  const controller=useRef(false);
  async function call(body:unknown){const r=await fetch(api,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw new Error(bookingMessages[d.error]||'לא ניתן להשלים כרגע. נסו שוב או פנו למכון.');return d;}
  async function loadSlots(){
@@ -19,6 +23,7 @@ export default function ParentBooking({slug='rana'}:{slug?:string}){
   }finally{setLoading(false);}
  }
  async function loadStatus(){const d=await call({action:'status',...proof.current});setResult(d);}
+ useEffect(()=>{if(focusCancel.current&&cancelFeedback.current){cancelFeedback.current.focus();focusCancel.current=false;}},[result?.status]);
  useEffect(()=>{
   const hash=new URLSearchParams(location.hash.slice(1)),id=hash.get('id')||'',token=hash.get('token')||'';
   if(id&&token){proof.current={id,token};setTracking(location.href);void loadStatus().catch(e=>setMessage(e.message)).finally(()=>setLoading(false));}
@@ -41,9 +46,14 @@ export default function ParentBooking({slug='rana'}:{slug?:string}){
    <p>משך המפגש: {result.duration} דקות · לפי שעון ישראל</p>
    {result.status==='pending'&&<p>הבקשה הועברה ל{first}. אין להגיע לפני שמופיע כאן אישור סופי. הבקשה תפקע אם לא תטופל עד {bookingDate(result.expires_at)}, {bookingTime(result.expires_at)}.</p>}
    {result.status==='syncing'&&<p>{first} מטפל/ת בבקשה, אך הרישום ביומן טרם הושלם. עדיין אין אישור סופי לתור.</p>}
-   {result.status==='confirmed'&&<p>התור אושר ונרשם ביומן של {first}. לשינוי או לביטול יש לפנות למכון.</p>}
-   {['rejected','expired','cancelled'].includes(result.status)&&<p>אין תור פעיל לבקשה זו. אפשר לבחור מועד אחר ולשלוח בקשה חדשה.</p>}
-   <div className="rb-actions"><button disabled={busy} onClick={()=>void run(loadStatus)}>רענון מצב הבקשה</button>{['rejected','expired','cancelled'].includes(result.status)&&<a className="rb-button" href="/therapy/rana">בקשה חדשה</a>}</div>
+   {result.status==='confirmed'&&<p>{(result.can_cancel===true?cancelText.confirmedBooking:cancelText.confirmedBookingShort+' '+cancelText.changeContact).replace('{first}',first)}</p>}
+   {['rejected','expired'].includes(result.status)&&<p>אין תור פעיל לבקשה זו. אפשר לבחור מועד אחר ולשלוח בקשה חדשה.</p>}
+   {['cancelled','cancelling'].includes(result.status)&&<p ref={cancelFeedback} role="status" tabIndex={-1}>{result.status==='cancelling'?(result.can_cancel===true?cancelText.confirmPending:cancelText.changeContact):result.already?cancelText.already:result.cancelled_by==='parent'?cancelText.cancelled:cancelText.statusCancelled}</p>}
+   <div className="rb-actions"><button disabled={busy||cancelWorking} onClick={()=>void run(loadStatus)}>רענון מצב הבקשה</button>
+    {result.can_cancel===true&&<ParentCancelControl busy={busy} endpoint={api} proof={proof.current}
+     first={first} recovering={result.status==='cancelling'} onWorkingChange={setCancelWorking}
+     onCancelled={already=>{focusCancel.current=true;setResult((prev:any)=>({...prev,status:'cancelled',can_cancel:false,cancelled_by:already?null:'parent',already}));}}/>}
+    {['rejected','expired','cancelled'].includes(result.status)&&<a className="rb-button" href={`/therapy/${encodeURIComponent(slug)}`}>{cancelText.newRequest}</a>}</div>
    <label>הקישור האישי למעקב<input dir="ltr" readOnly value={tracking} onFocus={e=>e.currentTarget.select()}/></label><p className="rb-small">שמרו את הקישור במועדפים. הוא אישי; אין להעביר אותו לאחרים. בשלב זה אין הודעות אישור אוטומטיות בדוא״ל או ב־WhatsApp.</p>
   </section>:<div className="rb-columns"><section className="rb-card"><div className="rb-section-head"><h2>בחירת יום ושעה</h2><button disabled={busy} onClick={()=>void run(async()=>{setSelected(null);await loadSlots();})}>רענון</button></div><p className="rb-small">כל השעות לפי שעון ישראל. מוצגים מועדים פנויים בלבד, ללא פרטי מטופלים אחרים.</p>
    {!online?<div className="rb-empty">אין כרגע אישור שהיומן זמין. נסו לרענן בהמשך; לא ניתן לשלוח בקשות כשהחיבור אינו זמין.</div>:!slots.length?<div className="rb-empty">אין כרגע שעות פנויות ב־28 הימים הקרובים. אפשר לבדוק שוב בהמשך.</div>:<><div className="rb-days">{days.map(d=><button key={d} aria-pressed={day===d} className={day===d?'selected':''} disabled={busy} onClick={()=>{setDay(d);setSelected(null);}}>{bookingDate(d+'T12:00:00Z')}</button>)}</div><div className="rb-slots">{slots.filter(s=>s.day===day).map(s=><button key={s.start} aria-pressed={selected?.start===s.start} disabled={busy} className={selected?.start===s.start?'selected':''} onClick={()=>setSelected(s)}><bdi>{bookingTime(s.start)}–{bookingTime(s.end)}</bdi><span>{s.duration} דקות</span></button>)}</div></>}

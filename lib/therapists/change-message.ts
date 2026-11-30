@@ -1,3 +1,4 @@
+import { cancelBlock } from '@/lib/booking/cancel-copy';
 // Pure helpers for therapist appointment changes (no server imports, unit-tested
 // offline by scripts/test-appointment-changes.mjs). Re-exported from
 // lib/therapists/appointment-changes.ts.
@@ -69,6 +70,8 @@ export type ChangeMessageInput = {
   newAt?: string | null; // required for reschedule
   reason: ChangeReason;
   note?: string | null;
+  /** Personal cancellation link (reschedule only); omitted → message unchanged. */
+  cancelLink?: string | null;
 };
 
 /** Exact WhatsApp text the parents receive. Pure. */
@@ -117,5 +120,7 @@ export function buildChangeMessage(i: ChangeMessageInput): string {
       `We will arrange a new time with you. For questions, reply to this message or call ${INSTITUTE_PHONE}.`,
     ];
   }
+  // The parent's personal link for the new time goes right after the therapist's note, before the contact line.
+  if (i.kind === 'reschedule' && i.cancelLink) lines.splice(note ? 3 : 2, 0, cancelBlock(i.cancelLink, lang, true));
   return lines.filter(Boolean).join('\n');
 }

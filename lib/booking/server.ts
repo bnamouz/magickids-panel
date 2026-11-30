@@ -7,7 +7,7 @@ import { getPediatricsCalendarId } from '@/lib/pediatrics-calendar';
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { fundLines } from './fund-lines';
 import { eventTitle } from '@/lib/calendar-title';
-import { isBookingToken, tokenExpired, tokenHash } from './payment-tokens';
+import { BOOKING_TOKEN_TTL_MS, isBookingToken, tokenExpired, tokenHash } from './payment-tokens';
 import { candidateSlots, leadMinutesFor, durationFor, freeSlots, overlaps, parseFreeBusy, TIME_ZONE, type Clinic, type VisitType } from './schedule';
 import { loadOverrides } from './overrides';
 import { addressFor, INSTITUTE_MAP_URL } from '@/lib/addresses';
@@ -231,31 +231,75 @@ export function cancellationToken(id: string, clinic: Clinic = 'pediatrics') {
   return digest(`cancel-${clinic}:v1:${id}`); // pediatrics links issued before ADHD support keep working
 }
 export const cancelPediatrics = (id: string, token: string, preview = false) => cancelBooking('pediatrics', id, token, preview);
-/** Self-service cancellation from the personal link in the confirmation message; releases the slot for other families. */
-export async function cancelBooking(clinic: Clinic, id: string, token: string, preview = false) {
+
+/** Decision for the owner (PR note): a cancelled ADHD visit gets its personal booking link back with a fresh
+ *  validity window. Set to false to keep the original expiry instead. Legacy links (null expiry) stay null and a
+ *  longer remaining validity is never shortened. */
+export const RENEW_PAYMENT_LINK_ON_CANCEL = true;
+/** booked → approved for the paid ADHD request that pointed at this booking, so the same personal link can book
+ *  again. Idempotent; false when the database refused (callers report 'processing' so the parent retries). */
+export async function restoreAdhdPayment(bookingId: string, now = Date.now()) {
+  const db = getSupabaseAdmin();
+  const found = await db.from('adhd_payment_requests').select('id,booking_token_expires_at').eq('booking_id', bookingId).eq('status', 'booked');
+  if (found.error) return false;
+  for (const r of (found.data ?? []) as { id: string; booking_token_expires_at: string | null }[]) {
+    const exp = r.booking_token_expires_at;
+    const expires = exp === null || !RENEW_PAYMENT_LINK_ON_CANCEL ? exp : new Date(Math.max(new Date(exp).getTime() || 0, now + BOOKING_TOKEN_TTL_MS)).toISOString();
+    const u = await db.from('adhd_payment_requests').update({ status: 'approved', booking_id: null, booked_at: null, booking_token_expires_at: expires, updated_at: new Date(now).toISOString() })
+      .eq('id', r.id).eq('booking_id', bookingId).eq('status', 'booked');
+    if (u.error) return false;
+  }
+  return true;
+}
+
+/** Self-service cancellation from the personal link in the confirmation message; releases the slot for other families.
+ *  preview never writes. A repeat cancel returns { cancelled: true, already: true } (and repairs a payment restore
+ *  that failed the first time). */
+export async function cancelBooking(clinic: Clinic, id: string, token: string, preview = false, expectedStart?: string): Promise<{ cancelled: boolean; already?: true; start?: string }> {
+  if (clinic !== 'pediatrics' && clinic !== 'adhd') throw new BookingError('invalid_link', 403);
   if (!z.string().uuid().safeParse(id).success || !/^[a-f0-9]{64}$/.test(token)) throw new BookingError('invalid_link', 403);
   if (!timingSafeEqual(Buffer.from(token, 'hex'), Buffer.from(cancellationToken(id, clinic), 'hex'))) throw new BookingError('invalid_link', 403);
   const db = getSupabaseAdmin();
   const { data: row, error } = await db.from('website_bookings').select('*').eq('id', id).eq('clinic', clinic).maybeSingle();
   if (error) throw new BookingError('unavailable');
   if (!row) throw new BookingError('invalid_link', 403);
-  if (row.status === 'released') return { cancelled: true };
+  if (row.status === 'released') {
+    if (clinic === 'adhd') {
+      if (preview) {
+        // Released but the payment link restore failed earlier: show the time again so the parent can re-confirm
+        // (the confirm only repeats the restore). Read-only.
+        const stuck = await db.from('adhd_payment_requests').select('id').eq('booking_id', id).eq('status', 'booked').limit(1);
+        if (stuck.error) throw new BookingError('unavailable');
+        if (stuck.data?.length) return { cancelled: false, start: row.starts_at };
+      } else if (!(await restoreAdhdPayment(id))) throw new BookingError('processing');
+    }
+    return { cancelled: true, already: true };
+  }
   if (row.status !== 'confirmed') throw new BookingError('processing');
   if (Date.parse(row.starts_at) <= Date.now()) throw new BookingError('past_appointment', 409);
   const calendar = getCalendarClient();
   let event;
   try { event = (await calendar.events.get({ calendarId: row.calendar_id, eventId: row.event_id })).data; }
   catch (error) { if (!isMissing(error)) throw new BookingError('unavailable'); }
-  if (event && event.status !== 'cancelled') {
-    if (event.extendedProperties?.private?.websiteBooking !== id || event.extendedProperties?.private?.clinic !== clinic) throw new BookingError('unavailable');
-    if (Date.parse(event.start?.dateTime ?? '') <= Date.now()) throw new BookingError('past_appointment', 409);
-    if (preview) return { cancelled: false, start: event.start?.dateTime };
+  const live = event && event.status !== 'cancelled';
+  if (live) {
+    if (event!.extendedProperties?.private?.websiteBooking !== id || event!.extendedProperties?.private?.clinic !== clinic) throw new BookingError('unavailable');
+    if (!Number.isFinite(Date.parse(event!.start?.dateTime ?? ''))) throw new BookingError('unavailable');
+    if (Date.parse(event!.start!.dateTime!) <= Date.now()) throw new BookingError('past_appointment', 409);
+  }
+  // The time the parent is shown and must confirm is the live calendar time (staff may have moved the event);
+  // the stored start only when the event is already gone.
+  const shown = live ? event!.start!.dateTime! : row.starts_at;
+  // Nothing below runs for a preview, whatever the state of the Google event.
+  if (preview) return { cancelled: false, start: shown };
+  if (expectedStart !== undefined && Date.parse(expectedStart) !== Date.parse(shown)) throw new BookingError('changed', 409);
+  if (live) {
     try { await calendar.events.delete({ calendarId: row.calendar_id, eventId: row.event_id, sendUpdates: 'none' }); }
     catch (error) { if (!isMissing(error)) throw new BookingError('processing'); }
   }
   const released = await db.from('website_bookings').update({ status: 'released', updated_at: new Date().toISOString() }).eq('id', id).eq('status', 'confirmed');
   if (released.error) throw new BookingError('processing');
   // A paid ADHD visit that was cancelled may be rebooked with the same personal payment link.
-  if (clinic === 'adhd') await db.from('adhd_payment_requests').update({ status: 'approved', booking_id: null, booked_at: null, updated_at: new Date().toISOString() }).eq('booking_id', id).eq('status', 'booked').then(() => null, () => null);
+  if (clinic === 'adhd' && !(await restoreAdhdPayment(id))) throw new BookingError('processing');
   return { cancelled: true };
 }

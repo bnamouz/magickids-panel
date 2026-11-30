@@ -136,6 +136,8 @@ test('Public booking integration with SQL reservations and mocked Google', async
   await pg.exec(fs.readFileSync(path.join(root, 'db/migrations/20260907_website_bookings.sql'), 'utf8'));
   await pg.exec(fs.readFileSync(path.join(root, 'supabase/migrations/20261021140000_clinic_day_overrides.sql'), 'utf8').replace(/^insert[\s\S]*$/m, ''));
   await pg.exec('create table appointments(id uuid primary key, session_id uuid, patient_id uuid, appointment_type text, scheduled_at timestamptz, duration_minutes int, status text, gcal_event_id text, gcal_calendar_id text, location text, notes text);');
+  // Minimal shape of the ADHD payment link row that a cancellation restores (supabase/migrations/*adhd_payment*).
+  await pg.exec('create table adhd_payment_requests(id uuid primary key, status text, booking_id uuid, booked_at timestamptz, booking_token_expires_at timestamptz, updated_at timestamptz);');
   const intake = { id: randomUUID(), patient_id: randomUUID(), token: randomUUID(), parent_token_expires_at: '2099-01-01T00:00:00Z', forms: fullForms(), patients: { first_name: 'Test', last_name: 'Child' } };
   const envBefore = { ...process.env };
   process.env.PUBLIC_BOOKING_ENABLED = 'true'; process.env.BOOKING_HASH_SECRET = 'local-test-secret-that-is-never-deployed';
@@ -163,7 +165,7 @@ test('Public booking integration with SQL reservations and mocked Google', async
     '@/lib/pediatrics-calendar': { getPediatricsCalendarId: () => 'peds' },
     '@/lib/supabase': { getSupabaseAdmin: () => adapter(pg, intake) }, './schedule': schedule,
   });
-  async function reset() { await pg.exec('truncate website_bookings, appointments;'); events.clear(); writes = []; busy = []; failWrite = false; missingCalendar = false; accessRole = 'writer'; }
+  async function reset() { await pg.exec('truncate website_bookings, appointments, adhd_payment_requests;'); events.clear(); writes = []; busy = []; failWrite = false; missingCalendar = false; accessRole = 'writer'; }
   const body = (clinic, start = schedule.candidateSlots(clinic)[0]) => ({ requestId: randomUUID(), start, childName: 'Test Child', childId: '123456782', parentName: 'Test Parent', phone: '0501234567', consent: true, website: '', ...(clinic === 'adhd' ? { parentToken: intake.token } : {}) });
   const rejects = (promise, code) => assert.rejects(promise, error => error.code === code);
   try {
@@ -310,6 +312,49 @@ test('Public booking integration with SQL reservations and mocked Google', async
       [...events.values()][0].extendedProperties.private.websiteBooking = randomUUID();
       await rejects(service.cancelPediatrics(peds.requestId, receipt.cancellationToken), 'unavailable');
       assert.equal(events.size, 1);
+    });
+    await t.test('cancel preview never writes; confirm needs the shown start; ADHD payment link restored with renewed expiry', async () => {
+      await reset(); const request = body('adhd'); const result = await service.book('adhd', request, 'test-ip');
+      const start = (await pg.query('select starts_at from website_bookings')).rows[0].starts_at.toISOString();
+      const pay = [randomUUID(), randomUUID(), randomUUID()];
+      const soon = new Date(Date.now() + 3600e3).toISOString(), far = new Date(Date.now() + 60 * 864e5).toISOString();
+      await pg.query("insert into adhd_payment_requests(id,status,booking_id,booked_at,booking_token_expires_at) values($1,'booked',$4,now(),$5),($2,'booked',$4,now(),null),($3,'booked',$4,now(),$6)", [...pay, request.requestId, soon, far]);
+      // Preview with the Google event missing: no release, no restore.
+      const saved = new Map(events); events.clear();
+      const p = await service.cancelBooking('adhd', request.requestId, result.cancellationToken, true);
+      assert.equal(p.cancelled, false); assert.equal(Date.parse(p.start), Date.parse(start));
+      assert.equal((await pg.query('select status from website_bookings')).rows[0].status, 'confirmed');
+      assert.equal((await pg.query("select count(*)::int n from adhd_payment_requests where status='booked'")).rows[0].n, 3);
+      for (const [k, v] of saved) events.set(k, v);
+      await rejects(service.cancelBooking('adhd', request.requestId, result.cancellationToken, false, new Date(Date.parse(start) + 60e3).toISOString()), 'changed');
+      assert.equal(events.size, 1);
+      assert.equal((await service.cancelBooking('adhd', request.requestId, result.cancellationToken, false, start)).cancelled, true);
+      const rows = Object.fromEntries((await pg.query('select id,status,booking_id,booking_token_expires_at e from adhd_payment_requests')).rows.map(r => [r.id, r]));
+      for (const id of pay) { assert.equal(rows[id].status, 'approved'); assert.equal(rows[id].booking_id, null); }
+      assert.ok(rows[pay[0]].e.getTime() > Date.now() + 13 * 864e5, 'short expiry renewed to 14 days');
+      assert.equal(rows[pay[1]].e, null, 'legacy null expiry stays null');
+      assert.equal(rows[pay[2]].e.toISOString(), far, 'longer expiry is never shortened');
+      const again = await service.cancelBooking('adhd', request.requestId, result.cancellationToken, true);
+      assert.equal(again.already, true);
+      // A restore that failed earlier: preview offers the time again, the confirm only repeats the restore.
+      await pg.query("update adhd_payment_requests set status='booked', booking_id=$1 where id=$2", [request.requestId, pay[1]]);
+      const stuck = await service.cancelBooking('adhd', request.requestId, result.cancellationToken, true);
+      assert.equal(stuck.cancelled, false);
+      assert.equal((await pg.query("select status from adhd_payment_requests where id=$1", [pay[1]])).rows[0].status, 'booked');
+      assert.equal((await service.cancelBooking('adhd', request.requestId, result.cancellationToken, false, start)).already, true);
+      assert.equal((await pg.query("select status from adhd_payment_requests where id=$1", [pay[1]])).rows[0].status, 'approved');
+    });
+    await t.test('a live event moved in Google: preview shows the live time, a confirm of the old time is refused', async () => {
+      await reset(); const request = body('pediatrics'); const result = await service.book('pediatrics', request, 'test-ip');
+      const ev = [...events.values()][0]; const booked = ev.start.dateTime;
+      const moved = new Date(Date.parse(booked) + 864e5).toISOString();
+      ev.start = { ...ev.start, dateTime: moved }; ev.end = { ...ev.end, dateTime: new Date(Date.parse(moved) + 3600e3).toISOString() };
+      const p = await service.cancelPediatrics(request.requestId, result.cancellationToken, true);
+      assert.equal(Date.parse(p.start), Date.parse(moved));
+      await rejects(service.cancelBooking('pediatrics', request.requestId, result.cancellationToken, false, booked), 'changed');
+      assert.equal(events.size, 1);
+      assert.equal((await service.cancelBooking('pediatrics', request.requestId, result.cancellationToken, false, p.start)).cancelled, true);
+      assert.equal(events.size, 0);
     });
     // A staff override closing a day removes its slots; a custom window narrows them; existing bookings are untouched.
     await t.test('day overrides narrow or close the offered slots', async () => {

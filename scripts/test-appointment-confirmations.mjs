@@ -4,11 +4,18 @@ import fs from 'node:fs';
 import {createRequire} from 'node:module';
 import ts from 'typescript';
 const require=createRequire(import.meta.url);
+// Pure helpers added with the parent cancellation links; resolved for every compiled module.
+const SHARED_MODS={};
+function sharedMod(n){
+ const files={'@/lib/booking/cancel-copy':'lib/booking/cancel-copy.ts','./cancel-copy':'lib/booking/cancel-copy.ts','@/lib/booking/cancel-tokens':'lib/booking/cancel-tokens.ts','@/lib/http/read-body':'lib/http/read-body.ts'};
+ const f=files[n];if(!f)return undefined;
+ return SHARED_MODS[f]??=compile(f);
+}
 function compile(file, overrides={}) {
   const m={exports:{}};
   new Function('require','module','exports',ts.transpileModule(fs.readFileSync(file,'utf8'),{
     compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},
-  }).outputText)(name=>overrides[name]??require(name),m,m.exports);
+  }).outputText)(name=>overrides[name]??sharedMod(name)??require(name),m,m.exports);
   return m.exports;
 }
 const copy=compile('lib/appointments/confirmation-copy.ts',{'@/lib/addresses':compile('lib/addresses.ts')});

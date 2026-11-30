@@ -21,3 +21,9 @@
 .rb-change-history .whitespace-pre-wrap bdi{white-space:pre-wrap}
 .rb-change-history summary{line-height:1.6!important;min-height:44px;align-content:center}
 @media(max-width:760px){.rb-appointment-editor,.rb-change-history{margin-top:12px}}
+.rana-booking button.rb-cancel-action{color:#8c2c25;border-color:#bd7169;font-weight:700}
+.rana-booking button.rb-cancel-action:hover{background:#fbebe8}
+.rana-booking button.rb-cancel-confirm{color:#fff;background:#962c23;border-color:#962c23}
+.rana-booking button.rb-cancel-confirm:hover{background:#782219}
+.rb-parent-cancel{flex:1 0 100%;background:#fff4f0}
+.rb-parent-cancel button{margin-left:0}

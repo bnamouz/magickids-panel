@@ -3,6 +3,7 @@ import { getSupabaseAdmin } from '@/lib/supabase';
 import { firstRelated } from '@/lib/intake/progress';
 import { notifyMagicKidsOnce } from '@/lib/appointments/magic-kids-whatsapp';
 import { emailOnce } from '@/lib/therapists/mail';
+import { cancelUrlOrNull } from '@/lib/booking/cancel-tokens';
 import { confirmationMessage, type ConfirmationResult } from './confirmation-copy';
 
 export const confirmationSchema = z.object({
@@ -55,7 +56,7 @@ export async function sendAppointmentConfirmation(id: string, raw: unknown): Pro
     const email = String(parent?.email ?? '').trim();
     const phone = String(parent?.phone ?? '').trim();
     const normalizedPhone = phoneNumber(phone);
-    const body = confirmationMessage(a.scheduled_at, a.location, request.language);
+    const body = confirmationMessage(a.scheduled_at, a.location, request.language, cancelUrlOrNull('appointment', a.id, request.language));
     // Separate results: failure of one channel must not misreport the other.
     for (const channel of ['email', 'whatsapp'] as const) {
       if (!request[channel]) continue;

@@ -1,15 +1,18 @@
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { emailOnce } from './mail';
 import { matchingTherapists, portalLink } from './server';
-import { slugForTherapist } from './parent-booking';
 import { syncTreatment } from './calendar';
 import { notifyOnce } from '@/lib/moxo/notification';
+import { cancelUrlOrNull } from '@/lib/booking/cancel-tokens';
+import { cancelBlock } from '@/lib/booking/cancel-copy';
 import type { Therapist } from './schema';
+import { therapistPortalLink } from './portal-link';
+import { recoverParentCancelEmails } from './parent-cancel';
+export { therapistPortalLink };
 export async function notifyAssignment(id:string,t:Therapist){
  if(!t.active||Date.parse(t.token_expires_at)<=Date.now())return 'expired';
  // Therapists with a personal booking page get the link to that portal.
- const slug=await slugForTherapist(t.id).catch(()=>null),base=portalLink(t);
- const link=slug?`${base.split('/therapist#')[0]}/therapist/${slug}#${base.split('#')[1]}`:base;
+ const link=await therapistPortalLink(t);
  return emailOnce(`treatment-assigned:${id}:${t.id}:${t.token_version}`,t.email,'פנייה לטיפול ממתינה לתיאום — ילדי הקסם',`שלום ${t.name},\nפנייה הוקצתה לך במכון ילדי הקסם. בקישור האישי ניתן לצפות בפרטי הקשר, לעדכן שעות עבודה ולבחור מועד לאחר תיאום עם ההורים.\n${link}\nהקישור אישי, אין להעבירו לאחרים.`);
 }
 export async function autoAssign(id:string){
@@ -44,8 +47,14 @@ export async function runTreatmentWorker(){
  for(const r of due.data??[]){
   const current=await db.from('treatment_requests').select('status,scheduled_at,therapist_id').eq('id',r.id).single();if(current.data?.status!=='scheduled'||current.data.scheduled_at!==r.scheduled_at||current.data.therapist_id!==r.therapist_id)continue;
   const when=new Intl.DateTimeFormat('he-IL',{timeZone:'Asia/Jerusalem',dateStyle:'short',timeStyle:'short'}).format(new Date(r.scheduled_at));
-  if(r.reminder_consent){const message=r.language==='ar'?`تذكير بموعدكم في معهد أطفال السحر بتاريخ ${when} (توقيت إسرائيل). للتغيير اتصلوا بالمعهد.`:r.language==='en'?`Reminder: your Magic Kids Institute appointment is on ${when} (Israel time). Contact the institute for changes.`:`תזכורת: נקבע לכם טיפול במכון ילדי הקסם בתאריך ${when} (שעון ישראל). לשינויים פנו למכון.`;if(await notifyOnce(`treatment-parent:${r.id}:${r.scheduled_at}`,r.phone,message)==='accepted')accepted++;}
+  if(r.reminder_consent){const message=r.language==='ar'?`تذكير بموعدكم في معهد أطفال السحر بتاريخ ${when} (توقيت إسرائيل). للتغيير اتصلوا بالمعهد.`:r.language==='en'?`Reminder: your Magic Kids Institute appointment is on ${when} (Israel time). Contact the institute for changes.`:`תזכורת: נקבע לכם טיפול במכון ילדי הקסם בתאריך ${when} (שעון ישראל). לשינויים פנו למכון.`;
+   // Personal cancellation link (same text as the time-set message), only for an assigned therapist.
+   const lang=r.language==='ar'||r.language==='en'?r.language:'he',link=r.therapist_id?cancelUrlOrNull('treatment',r.id,lang):null;
+   const text=link?message+'\n'+cancelBlock(link,lang):message;
+   if(await notifyOnce(`treatment-parent:${r.id}:${r.scheduled_at}`,r.phone,text)==='accepted')accepted++;}
   const t=await db.from('therapists').select('*').eq('id',r.therapist_id).maybeSingle();if(t.data){if(await emailOnce(`treatment-reminder:${r.id}:${r.scheduled_at}:${r.therapist_id}`,t.data.email,'תזכורת לטיפול במכון ילדי הקסם',`תזכורת לטיפול בתאריך ${when} (שעון ישראל). פרטי הטיפול בקישור האישי שלך: ${portalLink(t.data)}`)==='accepted')accepted++;}
  }
+ // Therapist emails for parent cancellations whose send never started (crash or provider/database outage).
+ await recoverParentCancelEmails().catch(()=>null);
  await db.from('treatment_worker_state').upsert({id:true,last_run:new Date().toISOString()});return {processed:pending.data?.length??0,accepted};
 }

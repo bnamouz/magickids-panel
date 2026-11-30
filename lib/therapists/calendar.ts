@@ -2,6 +2,15 @@ import {ensureCalendarEvent} from '@/lib/calendar-consistency';
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { getCalendarClient, getCalendarId } from '@/lib/google-calendar';
 export function calendarConfigured(){return !!process.env.GOOGLE_SERVICE_ACCOUNT_JSON&&!!(process.env.TREATMENT_CALENDAR_ID||process.env.GOOGLE_CALENDAR_ID);}
+const gone=(e:any)=>[404,410].includes(e?.code??e?.response?.status);
+/** Deletes the stored event only when it is this request's (treatmentRequest marker, or no marker on a legacy
+ *  event at our deterministic id). An event of another record is left alone and treated as already gone. */
+async function deleteOwn(c:ReturnType<typeof getCalendarClient>,calendarId:string,eventId:string,requestId:string){
+ let marker:string|undefined;
+ try{marker=(await c.events.get({calendarId,eventId})).data.extendedProperties?.private?.treatmentRequest;}catch(e:any){if(gone(e))return;throw e;}
+ if(marker&&marker!==requestId)return;
+ try{await c.events.delete({calendarId,eventId,sendUpdates:'none'});}catch(e:any){if(!gone(e))throw e;}
+}
 export async function syncTreatment(id:string){
  const db=getSupabaseAdmin();
  if(!calendarConfigured())return 'not_configured';
@@ -20,12 +29,12 @@ export async function syncTreatment(id:string){
   const c=getCalendarClient();
   let nextEventId=eventId;
   if(r.status==='closed'){
-   try{await c.events.delete({calendarId,eventId,sendUpdates:'none'});}catch(e:any){if(![404,410].includes(e.code??e.response?.status))throw e;}
+   await deleteOwn(c,calendarId,eventId,r.id);
   }else if(r.status!=='scheduled'&&r.calendar_event_id){
    // Cancelled appointment (patient waits for a new time): remove the stored
    // event. Google keeps a deleted ID as a 'cancelled' tombstone, so a later
    // booking of this request gets a fresh deterministic ID (base32hex suffix).
-   try{await c.events.delete({calendarId,eventId,sendUpdates:'none'});}catch(e:any){if(![404,410].includes(e.code??e.response?.status))throw e;}
+   await deleteOwn(c,calendarId,eventId,r.id);
    nextEventId='treatment'+r.id.replace(/-/g,'')+'v'+Date.now().toString(32);
   }else if(r.status==='scheduled'){
    const event={summary:`טיפול במכון · ${r.therapist}`,description:`פרטי הפנייה זמינים לצוות בלבד: https://app.magickidsinstitute.com/admin/treatments`,visibility:'private',start:{dateTime:r.scheduled_at,timeZone:'Asia/Jerusalem'},end:{dateTime:new Date(Date.parse(r.scheduled_at)+r.duration_minutes*60000).toISOString(),timeZone:'Asia/Jerusalem'},reminders:{useDefault:false,overrides:[{method:'popup',minutes:120},{method:'email',minutes:120}]},extendedProperties:{private:{treatmentRequest:r.id}}};
