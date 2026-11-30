@@ -344,6 +344,18 @@ test('Public booking integration with SQL reservations and mocked Google', async
       assert.equal((await service.cancelBooking('adhd', request.requestId, result.cancellationToken, false, start)).already, true);
       assert.equal((await pg.query("select status from adhd_payment_requests where id=$1", [pay[1]])).rows[0].status, 'approved');
     });
+    await t.test('a live event moved in Google: preview shows the live time, a confirm of the old time is refused', async () => {
+      await reset(); const request = body('pediatrics'); const result = await service.book('pediatrics', request, 'test-ip');
+      const ev = [...events.values()][0]; const booked = ev.start.dateTime;
+      const moved = new Date(Date.parse(booked) + 864e5).toISOString();
+      ev.start = { ...ev.start, dateTime: moved }; ev.end = { ...ev.end, dateTime: new Date(Date.parse(moved) + 3600e3).toISOString() };
+      const p = await service.cancelPediatrics(request.requestId, result.cancellationToken, true);
+      assert.equal(Date.parse(p.start), Date.parse(moved));
+      await rejects(service.cancelBooking('pediatrics', request.requestId, result.cancellationToken, false, booked), 'changed');
+      assert.equal(events.size, 1);
+      assert.equal((await service.cancelBooking('pediatrics', request.requestId, result.cancellationToken, false, p.start)).cancelled, true);
+      assert.equal(events.size, 0);
+    });
     // A staff override closing a day removes its slots; a custom window narrows them; existing bookings are untouched.
     await t.test('day overrides narrow or close the offered slots', async () => {
       const before = await service.getSlots('pediatrics');

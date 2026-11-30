@@ -277,8 +277,6 @@ export async function cancelBooking(clinic: Clinic, id: string, token: string, p
   }
   if (row.status !== 'confirmed') throw new BookingError('processing');
   if (Date.parse(row.starts_at) <= Date.now()) throw new BookingError('past_appointment', 409);
-  // The public route always sends the start the preview showed; a different start means re-preview.
-  if (!preview && expectedStart !== undefined && Date.parse(expectedStart) !== Date.parse(row.starts_at)) throw new BookingError('changed', 409);
   const calendar = getCalendarClient();
   let event;
   try { event = (await calendar.events.get({ calendarId: row.calendar_id, eventId: row.event_id })).data; }
@@ -286,10 +284,15 @@ export async function cancelBooking(clinic: Clinic, id: string, token: string, p
   const live = event && event.status !== 'cancelled';
   if (live) {
     if (event!.extendedProperties?.private?.websiteBooking !== id || event!.extendedProperties?.private?.clinic !== clinic) throw new BookingError('unavailable');
-    if (Date.parse(event!.start?.dateTime ?? '') <= Date.now()) throw new BookingError('past_appointment', 409);
+    if (!Number.isFinite(Date.parse(event!.start?.dateTime ?? ''))) throw new BookingError('unavailable');
+    if (Date.parse(event!.start!.dateTime!) <= Date.now()) throw new BookingError('past_appointment', 409);
   }
+  // The time the parent is shown and must confirm is the live calendar time (staff may have moved the event);
+  // the stored start only when the event is already gone.
+  const shown = live ? event!.start!.dateTime! : row.starts_at;
   // Nothing below runs for a preview, whatever the state of the Google event.
-  if (preview) return { cancelled: false, start: row.starts_at };
+  if (preview) return { cancelled: false, start: shown };
+  if (expectedStart !== undefined && Date.parse(expectedStart) !== Date.parse(shown)) throw new BookingError('changed', 409);
   if (live) {
     try { await calendar.events.delete({ calendarId: row.calendar_id, eventId: row.event_id, sendUpdates: 'none' }); }
     catch (error) { if (!isMissing(error)) throw new BookingError('processing'); }

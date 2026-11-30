@@ -11,7 +11,7 @@ import { getSupabaseAdmin } from '@/lib/supabase';
 import { emailOnce } from './mail';
 import { syncTreatment } from './calendar';
 import { BookingError, PARENT_CANCEL_AUDIT, bookingHash, decideBooking } from './parent-booking';
-import { therapistPortalLink } from './workflow';
+import { therapistPortalLink } from './portal-link';
 import type { Therapist } from './schema';
 
 export type ParentCancelResult = { cancelled: false; start: string } | { cancelled: true; already?: true };
@@ -132,4 +132,30 @@ export async function parentCancelTracked(id: string, token: string, preview: bo
   if (t.error) throw new BookingError('unavailable', 503);
   if (!t.data) throw new BookingError('not_found', 404);
   return parentCancelTreatment(id, preview, expectedStart);
+}
+
+/** Treatment worker: re-attempts the therapist email of recent parent cancellations whose send never started (no
+ *  clinic_notifications row, or still 'pending'). Never re-sends 'sending'/'unknown'/'accepted' (emailOnce). */
+export async function recoverParentCancelEmails(now = Date.now()) {
+  const db = getSupabaseAdmin(), since = new Date(now - 7 * 864e5).toISOString();
+  const [changes, bookings] = await Promise.all([
+    db.from('treatment_request_changes').select('id,request_id,therapist_id,previous_at').eq('actor', 'parent').eq('kind', 'cancelled').gt('created_at', since).order('created_at', { ascending: false }).limit(20),
+    db.from('audit_log').select('entity_id').eq('action', PARENT_CANCEL_AUDIT).gt('created_at', since).order('created_at', { ascending: false }).limit(20),
+  ]);
+  const jobs: { key: string; run: () => Promise<unknown> }[] = [];
+  for (const c of changes.data ?? []) jobs.push({ key: `parent-cancel:treatment:${c.id}`, run: async () => {
+    const r = await db.from('treatment_requests').select('patient_name').eq('id', c.request_id).maybeSingle();
+    if (r.data) await mailTherapist(`parent-cancel:treatment:${c.id}`, c.therapist_id, 'treatment', r.data.patient_name, c.previous_at);
+  } });
+  for (const a of bookings.data ?? []) jobs.push({ key: `parent-cancel:booking:${a.entity_id}`, run: async () => {
+    const b = await db.from('therapist_booking_requests').select('therapist_id,status,starts_at,patient_name').eq('id', a.entity_id).maybeSingle();
+    if (b.data?.status === 'cancelled') await mailTherapist(`parent-cancel:booking:${a.entity_id}`, b.data.therapist_id, 'booking', b.data.patient_name, b.data.starts_at);
+  } });
+  if (!jobs.length) return 0;
+  const sent = await db.from('clinic_notifications').select('id,state').in('id', jobs.map(j => j.key));
+  if (sent.error) return 0;
+  const state = new Map((sent.data ?? []).map(x => [x.id as string, x.state as string]));
+  let n = 0;
+  for (const j of jobs) { const s = state.get(j.key); if (s === undefined || s === 'pending') { await j.run().catch(() => null); n++; } }
+  return n;
 }

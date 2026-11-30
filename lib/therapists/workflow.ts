@@ -1,17 +1,14 @@
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { emailOnce } from './mail';
 import { matchingTherapists, portalLink } from './server';
-import { slugForTherapist } from './parent-booking';
 import { syncTreatment } from './calendar';
 import { notifyOnce } from '@/lib/moxo/notification';
 import { cancelUrlOrNull } from '@/lib/booking/cancel-tokens';
 import { cancelBlock } from '@/lib/booking/cancel-copy';
 import type { Therapist } from './schema';
-/** The therapist's personal portal link (the booking-page portal when she has one). */
-export async function therapistPortalLink(t:Therapist){
- const slug=await slugForTherapist(t.id).catch(()=>null),base=portalLink(t);
- return slug?`${base.split('/therapist#')[0]}/therapist/${slug}#${base.split('#')[1]}`:base;
-}
+import { therapistPortalLink } from './portal-link';
+import { recoverParentCancelEmails } from './parent-cancel';
+export { therapistPortalLink };
 export async function notifyAssignment(id:string,t:Therapist){
  if(!t.active||Date.parse(t.token_expires_at)<=Date.now())return 'expired';
  // Therapists with a personal booking page get the link to that portal.
@@ -57,5 +54,7 @@ export async function runTreatmentWorker(){
    if(await notifyOnce(`treatment-parent:${r.id}:${r.scheduled_at}`,r.phone,text)==='accepted')accepted++;}
   const t=await db.from('therapists').select('*').eq('id',r.therapist_id).maybeSingle();if(t.data){if(await emailOnce(`treatment-reminder:${r.id}:${r.scheduled_at}:${r.therapist_id}`,t.data.email,'תזכורת לטיפול במכון ילדי הקסם',`תזכורת לטיפול בתאריך ${when} (שעון ישראל). פרטי הטיפול בקישור האישי שלך: ${portalLink(t.data)}`)==='accepted')accepted++;}
  }
+ // Therapist emails for parent cancellations whose send never started (crash or provider/database outage).
+ await recoverParentCancelEmails().catch(()=>null);
  await db.from('treatment_worker_state').upsert({id:true,last_run:new Date().toISOString()});return {processed:pending.data?.length??0,accepted};
 }

@@ -253,7 +253,7 @@ try{
 
  // Legacy close still works and still deletes the event.
  const k=await req();await book(k,at(dayIn(21),1140));const evK=(await row(k)).calendar_event_id;
- const workflow=compile('lib/therapists/workflow.ts',{...supa,'./calendar':calendar,'./mail':{emailOnce:async()=>'accepted'},'./server':{},'./parent-booking':{},'@/lib/moxo/notification':{notifyOnce}});
+ const workflow=compile('lib/therapists/workflow.ts',{...supa,'./calendar':calendar,'./mail':{emailOnce:async()=>'accepted'},'./server':{},'./parent-booking':{},'./portal-link':{therapistPortalLink:async()=>''},'./parent-cancel':{recoverParentCancelEmails:async()=>0},'@/lib/moxo/notification':{notifyOnce}});
  assert.deepEqual(await workflow.closeTreatment(k,tid),{saved:true,calendar:'synced'});assert.equal((await row(k)).status,'closed');assert.equal(events.get(evK).status,'cancelled');
  pass('existing close action unchanged: closed + event deleted');
  console.log(`${passed} checks passed`);

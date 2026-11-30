@@ -108,7 +108,8 @@ test('setup schema', async () => {
       calendar_event_id text, calendar_id text, calendar_synced_at timestamptz, patient_name text, duration_minutes int default 45, parent_hash text, updated_by uuid, updated_at timestamptz);
     create table therapists(id uuid primary key, name text, email text, active boolean default true, token_expires_at timestamptz, token_version int default 1);
     create table therapist_booking_profiles(therapist_id uuid primary key, calendar_id text);
-    create table therapist_booking_requests(id uuid primary key, therapist_id uuid, status text, starts_at timestamptz, patient_name text, parent_hash text);`);
+    create table therapist_booking_requests(id uuid primary key, therapist_id uuid, status text, starts_at timestamptz, patient_name text, parent_hash text);
+    create table clinic_notifications(id text primary key, state text not null default 'pending');`);
   // Original changes table (without its functions) as in production today.
   const orig = fs.readFileSync('supabase/migrations/20261127090000_treatment_request_changes.sql', 'utf8');
   await pg.exec(orig.slice(orig.indexOf('create table public.treatment_request_changes'), orig.indexOf('-- Move a scheduled appointment')));
@@ -152,7 +153,7 @@ async function appt(extra = {}) {
   const ev = 'appt' + id.replaceAll('-', '');
   await pg.query('insert into appointments(id,status,scheduled_at,appointment_type,calendar_sync,calendar_sync_started_at,gcal_event_id,gcal_calendar_id) values($1,$2,$3,$4,$5,$6,$7,$8)',
     [id, extra.status ?? 'scheduled', start, 'assessment', extra.calendar_sync ?? 'synced', extra.started ?? null, ev, 'main-cal']);
-  if (extra.event !== false) events.set('main-cal/' + ev, { status: 'confirmed', extendedProperties: { private: extra.marker ?? { appointmentId: id } } });
+  if (extra.event !== false) events.set('main-cal/' + ev, { status: 'confirmed', start: { dateTime: start }, extendedProperties: { private: extra.marker ?? { appointmentId: id } } });
   return { id, start: (await pg.query('select scheduled_at from appointments where id=$1', [id])).rows[0].scheduled_at.toISOString(), ev };
 }
 const row = async id => (await pg.query('select * from appointments where id=$1', [id])).rows[0];
@@ -227,13 +228,29 @@ test('appointment: foreign or unmarked event is never deleted by the parent; ver
   assert.deepEqual(await apptCancel.cancelAppointment(f.id, 'x', { id: randomUUID(), type: 'staff' }), { ok: true });
 });
 
+test('appointment: an event moved in Google to another time is not cancelled by the parent', async () => {
+  deletes = 0;
+  const a = await appt();
+  events.get('main-cal/' + a.ev).start = { dateTime: future(120) };
+  assert.deepEqual(await apptCancel.cancelAppointment(a.id, null, parent, { expectedStart: a.start }), { ok: false, error: 'foreign_event' });
+  assert.equal(deletes, 0); assert.equal((await row(a.id)).status, 'scheduled');
+});
+
 // ---- Therapist appointments ----
 const mails = [];
-const emailOnce = async (id, to, subject, body) => { if (mails.some(m => m.id === id)) return 'accepted'; mails.push({ id, to, subject, body }); return 'accepted'; };
+let mailDown = false;
+// Same contract as lib/therapists/mail.ts: a row per key; only a new/pending key is sent; a database outage leaves no row.
+const emailOnce = async (id, to, subject, body) => {
+  if (mailDown) return 'unavailable';
+  await pg.query("insert into clinic_notifications(id) values($1) on conflict do nothing", [id]);
+  const c = await pg.query("update clinic_notifications set state='sending' where id=$1 and state='pending' returning id", [id]);
+  if (!c.rows.length) return (await pg.query('select state from clinic_notifications where id=$1', [id])).rows[0].state;
+  mails.push({ id, to, subject, body }); await pg.query("update clinic_notifications set state='accepted' where id=$1", [id]); return 'accepted';
+};
 const calendar = compile('lib/therapists/calendar.ts', { ...supa, ...gcal, '@/lib/calendar-consistency': { ensureCalendarEvent: async () => null } });
 let decide = async () => ({ status: 'cancelled' });
 const pb = { BookingError: class extends Error { constructor(m, s = 409) { super(m); this.status = s; } }, bookingHash: t => 'h:' + t, decideBooking: (...a) => decide(...a), PARENT_CANCEL_AUDIT: 'therapy_booking_parent_cancelled', parentCancelledBookings: async () => new Set() };
-const pc = compile('lib/therapists/parent-cancel.ts', { ...supa, './mail': { emailOnce }, './calendar': calendar, './parent-booking': pb, './workflow': { therapistPortalLink: async () => 'https://portal/x' } });
+const pc = compile('lib/therapists/parent-cancel.ts', { ...supa, './mail': { emailOnce }, './calendar': calendar, './parent-booking': pb, './portal-link': { therapistPortalLink: async () => 'https://portal/x' } });
 const tid = randomUUID();
 async function treatment(extra = {}) {
   const id = randomUUID(), start = extra.scheduled_at ?? future();
@@ -304,6 +321,23 @@ test('treatment: Google failure keeps the cancellation and leaves the event for 
   deletes = 0;
   assert.deepEqual(await pc.parentCancelTreatment(f.id, false, f.start), { cancelled: true });
   assert.equal(deletes, 0); assert.equal(events.has('treat-cal/treatment' + f.id.replaceAll('-', '')), true);
+});
+
+test('therapist email: a lost send (outage) is recovered by the worker once; accepted/unknown are never re-sent', async () => {
+  mails.length = 0; mailDown = true;
+  const t = await treatment();
+  assert.deepEqual(await pc.parentCancelTreatment(t.id, false, t.start), { cancelled: true });
+  assert.equal(mails.length, 0);
+  assert.deepEqual(await pc.parentCancelTreatment(t.id, true), { cancelled: true, already: true });
+  mailDown = false;
+  assert.ok(await pc.recoverParentCancelEmails() >= 1);
+  assert.equal(mails.filter(m => m.id.includes(':treatment:')).length, 1);
+  await pc.recoverParentCancelEmails(); await pc.recoverParentCancelEmails();
+  assert.equal(mails.length, 1, 'recovered once only');
+  const key = mails[0].id;
+  await pg.query("update clinic_notifications set state='unknown' where id=$1", [key]);
+  await pc.recoverParentCancelEmails();
+  assert.equal(mails.length, 1, 'uncertain send is not repeated');
 });
 
 async function tbr(status = 'confirmed', start = future()) {

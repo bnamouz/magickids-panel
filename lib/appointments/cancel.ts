@@ -52,8 +52,10 @@ export async function cancelAppointment(appointmentId: string, reason: string | 
       if (parent) {
         let event: any = null;
         try { event = (await calendar.events.get({ calendarId, eventId: r.gcal_event_id })).data; } catch (e) { if (!missing(e)) throw e; }
-        if (event && event.status !== 'cancelled' && !(await ownsEvent(r.id, calendarId, r.gcal_event_id, event.extendedProperties?.private ?? {}))) {
-          // Not provably ours: touch nothing in Google, hand the row back unchanged.
+        // The parent confirmed the stored time; a live event at another time (moved directly in Google) is not cancelled.
+        const otherTime = event && event.status !== 'cancelled' && Date.parse(event.start?.dateTime ?? '') !== Date.parse(r.scheduled_at);
+        if (event && event.status !== 'cancelled' && (otherTime || !(await ownsEvent(r.id, calendarId, r.gcal_event_id, event.extendedProperties?.private ?? {})))) {
+          // Not provably ours (or not at the confirmed time): touch nothing in Google, hand the row back unchanged.
           await db.from('appointments').update({ calendar_sync: r.calendar_sync, calendar_sync_started_at: r.calendar_sync_started_at }).eq('id', r.id).eq('calendar_sync', 'cancelling').eq('calendar_sync_started_at', lease);
           return { ok: false, error: 'foreign_event' };
         }
