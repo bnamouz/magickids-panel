@@ -1,5 +1,6 @@
 -- Parent self-cancellation of a scheduled treatment appointment (personal link in
--- the therapist-time message). NOT APPLIED: needs the owner's approval.
+-- the therapist-time message). Applied to production on 2026-12-01 with the owner's
+-- approval (schema_migrations version 20261130231618, name parent_cancel_treatment).
 -- Additive: widens the actor check of treatment_request_changes to accept 'parent'
 -- and adds one service-only function. Existing functions and rows are unchanged.
 -- Before this file is applied the app calls a function that does not exist, the
