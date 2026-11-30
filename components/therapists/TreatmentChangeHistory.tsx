@@ -1,4 +1,8 @@
 import { changeReasonLabel, removalReasonLabel, type TreatmentChange } from '@/lib/therapists/change-reasons';
+import { staffCancelLabels } from '@/lib/booking/cancellation-copy';
+
+export const isParentCancellation = (change?: { kind: string; by: string }) =>
+  change?.kind === 'cancelled' && change.by === 'parent';
 
 const title: Record<TreatmentChange['kind'], string> = {
   rescheduled: 'שינוי מועד',
@@ -32,7 +36,9 @@ export default function TreatmentChangeHistory({
       <summary className="cursor-pointer font-semibold text-teal-800">שינויים אחרונים ({changes.length})</summary>
       <ul className="mt-2 divide-y divide-slate-200">
         {changes.map(change => <li key={change.id} className="grid gap-1 py-2 [overflow-wrap:anywhere]">
-          <div><strong>{title[change.kind]}</strong> · {reason(change)}</div>
+          <div>{isParentCancellation(change)
+            ? <strong>{staffCancelLabels.cancelledByParentHistory}</strong>
+            : <><strong>{title[change.kind]}</strong> · {reason(change)}</>}</div>
           {change.previous_at && <div className="flex flex-wrap items-baseline gap-x-2">
             <span>{change.new_at ? 'מועד קודם:' : 'המועד שבוטל:'} {date(change.previous_at)}</span>
             {change.new_at && <span><span aria-hidden="true" className="me-2">←</span>מועד חדש: {date(change.new_at)}</span>}
