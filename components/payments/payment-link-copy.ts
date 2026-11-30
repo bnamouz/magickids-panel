@@ -1,0 +1,75 @@
+import { payLinkAdmin, payLinkAdminExtra, payLinkCopy, prescriptionCardCopy } from './stage3-copy';
+import type { PayLanguage } from './public-payment';
+
+function parent(lang: PayLanguage) {
+  const p = payLinkCopy[lang], rx = prescriptionCardCopy[lang];
+  const invalid = { title: p.invalidTitle, body: p.invalidText };
+  return {
+    loading: { title: p.loading, body: '' },
+    invalid,
+    stages: {
+      open: { title: p.pageTitle, body: p.intro },
+      paid: { title: p.paidTitle, body: p.paidText },
+      pending: { title: p.pendingTitle, body: p.pendingText },
+      failed: { title: p.failedTitle, body: p.failedText },
+      expired: invalid,
+      revoked: { title: p.cancelledTitle, body: p.cancelledText },
+      review: { title: p.reviewTitle, body: p.reviewText },
+      unavailable: { title: p.pageTitle, body: p.unavailable },
+    },
+    prescriptionPaid: { title: rx.cardPaidTitle, body: rx.cardPaidText },
+    prescriptionFailed: { title: rx.cardFailedTitle, body: rx.cardFailedText },
+    prescriptionPending: { title: rx.cardPendingTitle, body: rx.cardPendingText },
+    prescriptionReview: { title: rx.cardReviewTitle, body: rx.cardReviewText },
+    amount: p.amount,
+    notice: p.notice,
+    scope: p.scope,
+    personal: p.personal,
+    checkout: p.submit,
+    redirecting: p.redirecting,
+    refresh: p.recheck,
+    checkStatus: p.recheck,
+    contact: p.contact,
+  };
+}
+
+export const publicPaymentCopy = { he: parent('he'), ar: parent('ar'), en: parent('en') };
+export const adminPaymentCopy = {
+  title: payLinkAdmin.title,
+  intro: payLinkAdminExtra.intro,
+  accessDenied: payLinkAdminExtra.accessDenied,
+  loading: payLinkAdminExtra.loading,
+  loadError: payLinkAdminExtra.loadError,
+  createError: payLinkAdminExtra.createError,
+  actionError: payLinkAdminExtra.actionError,
+  urlError: payLinkAdminExtra.urlError,
+  created: payLinkAdminExtra.success.create,
+  copied: payLinkAdminExtra.success.copy,
+  shareTitle: payLinkAdmin.create,
+  link: payLinkAdmin.title,
+  copy: payLinkAdmin.copyLink,
+  copyWhatsapp: payLinkAdmin.copyWhatsapp,
+  disabled: payLinkAdminExtra.disabled,
+  createTitle: payLinkAdminExtra.createTitle,
+  create: payLinkAdmin.create,
+  category: payLinkAdmin.category,
+  categories: { ...payLinkAdmin.categories, home_moxo: payLinkAdmin.categories.moxo_home },
+  amount: payLinkAdmin.amount,
+  name: payLinkAdminExtra.privateName,
+  phone: payLinkAdminExtra.privatePhone,
+  language: payLinkAdminExtra.language,
+  note: payLinkAdmin.internalNote,
+  internalOnly: payLinkAdmin.internalNoteHelp,
+  existingTitle: payLinkAdminExtra.existingTitle,
+  refresh: payLinkCopy.he.recheck,
+  empty: payLinkAdminExtra.empty,
+  createdAt: payLinkAdminExtra.createdAt,
+  expiresAt: payLinkAdmin.expires,
+  stages: { ...payLinkAdmin.status, pending: payLinkAdmin.status.checking, revoked: payLinkAdmin.status.cancelled, unavailable: payLinkAdminExtra.loadError },
+  actions: { revoke: payLinkAdmin.cancelLink, recheck: payLinkAdminExtra.recheck, rotate: payLinkAdminExtra.rotate },
+  actionDone: payLinkAdminExtra.success,
+  confirm: { revoke: payLinkAdmin.cancelConfirm, rotate: payLinkAdminExtra.rotateConfirm },
+  dismiss: payLinkAdminExtra.dismiss,
+  paidNote: payLinkAdmin.paidNote,
+  reference: payLinkCopy.he.referenceLabel,
+};

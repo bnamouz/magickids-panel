@@ -93,6 +93,17 @@ test('sanitize: drops secret-like keys and keeps only the last 4 digits of card-
   assert.deepEqual(s,{note:'card ****1234 ok',nested:{transactionid:'123456789'}});
 });
 
+test('stage 3 null-currency permission is distinct from the existing ADHD permission', () => {
+  for (const purpose of ['payment_link', 'prescription_renewal']) {
+    assert.equal(upay.nullCurrencyAccepted(purpose, {}), false);
+    assert.equal(upay.nullCurrencyAccepted(purpose, { UPAY_ACCEPT_NULL_CURRENCY: '1' }), false);
+    assert.equal(upay.nullCurrencyAccepted(purpose, { UPAY_STAGE3_ACCEPT_NULL_CURRENCY: '1' }), true);
+  }
+  assert.equal(upay.nullCurrencyAccepted('adhd_payment', { UPAY_STAGE3_ACCEPT_NULL_CURRENCY: '1' }), false);
+  assert.equal(upay.nullCurrencyAccepted('adhd_payment', { UPAY_ACCEPT_NULL_CURRENCY: '1' }), true);
+  assert.equal(upay.nullCurrencyAccepted('test', {}), true);
+});
+
 // ---- database flow on the real migration ----
 const pg=new PGlite();
 await pg.exec('create role anon; create role authenticated; create role service_role;');
@@ -262,7 +273,7 @@ test('separate budgets: anonymous callbacks exhaust their attempts, the trusted 
 });
 
 test('IPN body: streamed with a hard 16 KB cap, no Content-Length trust, always 200', async () => {
-  const route=compile('app/api/payments/upay/ipn/route.ts',{'next/server':{},'@/lib/payments/adhd-card':{afterCallback:async()=>null},'@/lib/payments/upay-service':{collectParams:svc.collectParams,handleCallback:async(_s,m)=>{seen.push(m.params);return {outcome:'x'};}}});
+  const route=compile('app/api/payments/upay/ipn/route.ts',{'next/server':{},'@/lib/payments/adhd-card':{afterCallback:async()=>null},'@/lib/payments/stage3':{settleStage3:async()=>null},'@/lib/payments/upay-service':{collectParams:svc.collectParams,handleCallback:async(_s,m)=>{seen.push(m.params);return {outcome:'x'};}}});
   const seen=[];
   const mk=(body,headers={})=>{const r=new Request('https://app.example.test/api/payments/upay/ipn?ref=MK-ABCDEFGHJK',{method:'POST',body,headers,duplex:'half'});r.nextUrl=new URL(r.url);return r;};
   let res=await route.POST(mk('transactionid=1&amount=1',{'content-type':'application/x-www-form-urlencoded'})); assert.equal(res.status,200); assert.equal(await res.text(),'OK');
@@ -596,7 +607,7 @@ test('card_review write failure is retried, not settled; lease and query errors 
   try { await assert.rejects(()=>card.reconcileCardPayments(),/lease_unavailable/); } finally { await pg.exec('alter table upay_cron_leases_x rename to upay_cron_leases'); }
   await pg.exec('alter table card_ingress_hits rename to card_ingress_hits_x');
   try { const o=await card.reconcileCardPayments(); assert.equal(o.locked,false); } finally { await pg.exec('alter table card_ingress_hits_x rename to card_ingress_hits'); }
-  const route=fs.readFileSync('app/api/cron/upay-reconcile/route.ts','utf8'); assert.match(route,/out\.errors > 0 \? 502 : 200/);
+  const route=fs.readFileSync('app/api/cron/upay-reconcile/route.ts','utf8'); assert.match(route,/out\.errors \+ stage3\.errors > 0 \? 502 : 200/);
 });
 
 test('unlinked attempts and the run lease: linked or dropped by the reconciler; one run at a time', async () => {

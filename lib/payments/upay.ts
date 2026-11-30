@@ -173,8 +173,10 @@ const ACCEPTED_CURRENCIES = new Set(['NIS', 'ILS', '1']);
  *  it a null-currency payment goes to manual review (mismatch / currency_unknown), never auto-approved. */
 export const NULL_CURRENCY_ACCEPTED_FOR: readonly string[] = ['test'];
 export const NULL_CURRENCY_OPT_IN_PURPOSES: readonly string[] = ['adhd_payment'];
+export const NULL_CURRENCY_STAGE3_PURPOSES: readonly string[] = ['payment_link', 'prescription_renewal'];
 export function nullCurrencyAccepted(purpose: string | undefined, env: Env = process.env) {
   if (NULL_CURRENCY_ACCEPTED_FOR.includes(purpose ?? '')) return true;
+  if (NULL_CURRENCY_STAGE3_PURPOSES.includes(purpose ?? '')) return env.UPAY_STAGE3_ACCEPT_NULL_CURRENCY === '1';
   return env.UPAY_ACCEPT_NULL_CURRENCY === '1' && NULL_CURRENCY_OPT_IN_PURPOSES.includes(purpose ?? '');
 }
 /** Whole agorot, or null when the value is not a finite positive amount with at most 2 decimals. */

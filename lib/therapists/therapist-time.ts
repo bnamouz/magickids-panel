@@ -3,6 +3,7 @@ import { getSupabaseAdmin } from '@/lib/supabase';
 import { notifyOnce } from '@/lib/moxo/notification';
 import { BookingError, bookingHash, bookingProfile, treatmentLabels } from './parent-booking';
 import { notifyAssignment } from './workflow';
+import { parentPayEnabled } from '@/lib/payments/stage3';
 
 /** Reference prices shown to parents (₪, VAT included). COGFUN is only
  *  offered by therapists whose profile pricing lists it. */
@@ -26,8 +27,15 @@ export const SERVICE_PREFIX = 'סוג טיפול: ';
  *  `duration_minutes` and its label as the first line of the parent note. */
 export function serviceFor(pricing: PriceLine[], r: { duration_minutes?: number | null; availability?: string | null }) {
   const line = (r.availability ?? '').split('\n')[0];
-  const byLabel = line.startsWith(SERVICE_PREFIX) ? pricing.find(p => line.startsWith(SERVICE_PREFIX + p.label)) : undefined;
-  return byLabel ?? pricing.find(p => p.duration && p.duration === r.duration_minutes) ?? (pricing.length === 1 ? pricing[0] : undefined);
+  const byLabel = line.startsWith(SERVICE_PREFIX)
+    ? pricing.find(p => line === SERVICE_PREFIX + p.label || line.startsWith(`${SERVICE_PREFIX}${p.label} · `))
+    : undefined;
+  const byDuration = pricing.filter(p => p.duration && p.duration === r.duration_minutes);
+  return byLabel ?? (byDuration.length === 1 ? byDuration[0] : pricing.length === 1 ? pricing[0] : undefined);
+}
+export function treatmentConfirmationPaymentLine() {
+  return process.env.UPAY_TREATMENT_CONFIRMATION_LINK_ENABLED === '1' && parentPayEnabled()
+    ? 'לתשלום בכרטיס אשראי: https://app.magickidsinstitute.com/pay?service=therapy&lang=he' : '';
 }
 export const isTherapistTime = (p: { booking_mode?: string | null }) => p.booking_mode === 'therapist_time';
 
@@ -104,6 +112,7 @@ export async function notifyTherapistTimeSet(requestId: string, slug?: string) {
     `נקבע לכם מפגש ${label} עם ${first} במכון ילדי הקסם עבור ${d.patient_name}:`,
     `יום ${fmtDate(d.scheduled_at)} בשעה ${fmtTime(d.scheduled_at)} (${d.duration_minutes} דקות).`,
     price && price.price !== null ? `עלות המפגש: ${price.price} ₪${price.note ? ' ' + price.note : ''}.` : '',
+    treatmentConfirmationPaymentLine(),
     `כתובת: ${INSTITUTE_ADDRESS}`,
     `מפה: ${INSTITUTE_MAP}`,
     `לשינוי או ביטול השיבו להודעה זו או התקשרו ${INSTITUTE_PHONE_DISPLAY}.`,
