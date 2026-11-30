@@ -48,11 +48,11 @@ export default function ParentBooking({slug='rana'}:{slug?:string}){
    {result.status==='syncing'&&<p>{first} מטפל/ת בבקשה, אך הרישום ביומן טרם הושלם. עדיין אין אישור סופי לתור.</p>}
    {result.status==='confirmed'&&<p>{(result.can_cancel===true?cancelText.confirmedBooking:cancelText.confirmedBookingShort+' '+cancelText.changeContact).replace('{first}',first)}</p>}
    {['rejected','expired'].includes(result.status)&&<p>אין תור פעיל לבקשה זו. אפשר לבחור מועד אחר ולשלוח בקשה חדשה.</p>}
-   {['cancelled','cancelling'].includes(result.status)&&<p ref={cancelFeedback} role="status" tabIndex={-1}>{result.status==='cancelling'?cancelText.pending:result.already?cancelText.already:result.cancelled_by==='parent'?cancelText.cancelled:cancelText.statusCancelled}</p>}
+   {['cancelled','cancelling'].includes(result.status)&&<p ref={cancelFeedback} role="status" tabIndex={-1}>{result.status==='cancelling'?(result.can_cancel===true?cancelText.confirmPending:cancelText.changeContact):result.already?cancelText.already:result.cancelled_by==='parent'?cancelText.cancelled:cancelText.statusCancelled}</p>}
    <div className="rb-actions"><button disabled={busy||cancelWorking} onClick={()=>void run(loadStatus)}>רענון מצב הבקשה</button>
-    {result.status==='confirmed'&&result.can_cancel===true&&<ParentCancelControl busy={busy} endpoint={api} proof={proof.current}
-     date={bookingDate(result.starts_at)} time={bookingTime(result.starts_at)} first={first} onWorkingChange={setCancelWorking}
-     onCancelled={already=>{focusCancel.current=true;setResult((prev:any)=>({...prev,status:'cancelled',cancelled_by:already?null:'parent',already}));}}/>}
+    {result.can_cancel===true&&<ParentCancelControl busy={busy} endpoint={api} proof={proof.current}
+     first={first} recovering={result.status==='cancelling'} onWorkingChange={setCancelWorking}
+     onCancelled={already=>{focusCancel.current=true;setResult((prev:any)=>({...prev,status:'cancelled',can_cancel:false,cancelled_by:already?null:'parent',already}));}}/>}
     {['rejected','expired','cancelled'].includes(result.status)&&<a className="rb-button" href={`/therapy/${encodeURIComponent(slug)}`}>{cancelText.newRequest}</a>}</div>
    <label>הקישור האישי למעקב<input dir="ltr" readOnly value={tracking} onFocus={e=>e.currentTarget.select()}/></label><p className="rb-small">שמרו את הקישור במועדפים. הוא אישי; אין להעביר אותו לאחרים. בשלב זה אין הודעות אישור אוטומטיות בדוא״ל או ב־WhatsApp.</p>
   </section>:<div className="rb-columns"><section className="rb-card"><div className="rb-section-head"><h2>בחירת יום ושעה</h2><button disabled={busy} onClick={()=>void run(async()=>{setSelected(null);await loadSlots();})}>רענון</button></div><p className="rb-small">כל השעות לפי שעון ישראל. מוצגים מועדים פנויים בלבד, ללא פרטי מטופלים אחרים.</p>

@@ -8,7 +8,7 @@ import styles from './booking.module.css';
 
 type Kind = 'booking' | 'appointment' | 'treatment';
 type Link = { id: string; token: string; clinic: 'pediatrics' | 'adhd'; kind: Kind };
-type State = 'loading' | 'ready' | 'working' | 'cancelled' | 'already' | 'past' | 'invalid' | 'temporary' | 'pending' | 'blocked';
+type State = 'loading' | 'ready' | 'working' | 'cancelled' | 'already' | 'past' | 'invalid' | 'temporary' | 'pending' | 'confirmPending' | 'blocked' | 'rate';
 const key = 'mk-cancel:v1';
 const storageTtl = 30 * 60_000;
 const idPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -48,6 +48,7 @@ function fromError(code: unknown): State {
   if (code === 'invalid_link' || code === 'bad_link_format') return 'invalid';
   if (code === 'not_cancellable') return 'blocked';
   if (code === 'processing') return 'pending';
+  if (code === 'rate_limited') return 'rate';
   return 'temporary';
 }
 
@@ -56,14 +57,17 @@ export default function CancelBooking({ language }: { language: BookingLanguage 
   const [link, setLink] = useState<Link | null>(null);
   const [state, setState] = useState<State>('loading');
   const [start, setStart] = useState('');
+  const [changed, setChanged] = useState(false);
   const active = useRef<AbortController | null>(null);
   const submitting = useRef(false);
   const feedback = useRef<HTMLParagraphElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const moveFocus = useRef(false);
 
-  async function run(value: Link, preview: boolean) {
+  async function run(value: Link, confirmedStart?: string) {
     if (submitting.current) return;
+    const preview = confirmedStart === undefined;
+    let recheck = false;
     active.current?.abort();
     const request = new AbortController();
     active.current = request;
@@ -73,18 +77,34 @@ export default function CancelBooking({ language }: { language: BookingLanguage 
       const response = await fetch('/api/booking/cancel', {
         method: 'POST', cache: 'no-store', signal: request.signal,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: value.id, token: value.token, kind: value.kind, ...(value.kind === 'booking' && {clinic: value.clinic}), preview }),
+        body: JSON.stringify({
+          id: value.id, token: value.token, kind: value.kind,
+          ...(value.kind === 'booking' && {clinic: value.clinic}),
+          preview, ...(!preview && {start: confirmedStart}),
+        }),
       });
       const data = await response.json().catch(() => null);
       if (request.signal.aborted) return;
-      const next = !response.ok || !data ? fromError(data?.error)
+      if (!preview && data?.error === 'changed') {
+        setChanged(true);
+        recheck = true;
+        return;
+      }
+      const next = !response.ok || !data
+        ? (!preview && data?.error === 'processing' ? 'confirmPending' : fromError(data?.error))
         : data.cancelled === true ? (preview || data.already === true ? 'already' : 'cancelled')
         : preview && data.cancelled === false && typeof data.start === 'string' && Number.isFinite(Date.parse(data.start)) ? 'ready' : 'temporary';
       if (['cancelled','already','past','invalid','blocked'].includes(next)) store(null);
       if (next === 'ready') setStart(data.start);
       setState(next);
     } catch { if (!request.signal.aborted) setState('temporary'); }
-    finally { if (active.current === request) { active.current = null; submitting.current = false; } }
+    finally {
+      if (active.current === request) {
+        active.current = null;
+        submitting.current = false;
+        if (recheck) void run(value);
+      }
+    }
   }
 
   useEffect(() => {
@@ -92,9 +112,10 @@ export default function CancelBooking({ language }: { language: BookingLanguage 
       active.current?.abort();
       submitting.current = false;
       setStart('');
+      setChanged(false);
       const value = readLink();
       setLink(value);
-      if (value) void run(value, true);
+      if (value) void run(value);
       else setState('invalid');
     }
     open();
@@ -112,10 +133,10 @@ export default function CancelBooking({ language }: { language: BookingLanguage 
     : link?.kind === 'appointment' || link?.clinic === 'adhd' ? 'institute' : 'pediatrics';
   const phone = kind === 'pediatrics' ? '054-349-6656' : '054-402-0043';
   const home = `https://magickidsinstitute.com/index.html?lang=${language}`;
-  const ready = state === 'ready' || state === 'working';
-  const retry = state === 'temporary' || state === 'pending';
-  const error = retry || state === 'invalid' || state === 'blocked';
-  const message = state === 'cancelled' || state === 'already' || state === 'past' || state === 'invalid' || state === 'temporary' || state === 'pending' || state === 'blocked' ? t[state] : null;
+  const ready = state === 'ready' || state === 'working' || state === 'confirmPending';
+  const retry = state === 'temporary' || state === 'pending' || state === 'rate';
+  const error = retry || state === 'invalid' || state === 'blocked' || state === 'confirmPending';
+  const message = state === 'cancelled' || state === 'already' || state === 'past' || state === 'invalid' || state === 'temporary' || state === 'pending' || state === 'confirmPending' || state === 'blocked' || state === 'rate' ? t[state] : null;
   const messageText = message?.replace('{contact}', kind === 'pediatrics' ? t.contactPediatrics : t.contactInstitute);
   const phoneParts = messageText?.split('{phone}');
   const title = t.titles[kind].split('Magic Kids');
@@ -123,14 +144,19 @@ export default function CancelBooking({ language }: { language: BookingLanguage 
     <section className={`${styles.panel} ${styles.cancelPanel}`} aria-labelledby="cancel-title">
       <h1 id="cancel-title" ref={titleRef} tabIndex={-1} className={styles.cancelTitle}>{title[0]}{title.length > 1 && <><bdi className={styles.cancelBrand} dir="ltr">Magic Kids</bdi>{title[1]}</>}</h1>
       {state === 'loading' && <p role="status">{t.loading}</p>}
+      {state === 'ready' && changed && <p role="alert" ref={feedback} tabIndex={-1} className={styles.fundNote}>{t.changed}</p>}
       {ready && <>
-        <p>{t.intro}</p>
+        {state === 'ready' && <p>{t.intro}</p>}
         <div className={styles.selection}><span>{t.date}</span><strong><time dateTime={start}>{new Intl.DateTimeFormat(bookingLocale(language), { timeZone: 'Asia/Jerusalem', dateStyle: 'full', timeStyle: 'short' }).format(new Date(start))}</time></strong></div>
-        <button type="button" className={`${styles.primary} ${styles.cancelDanger}`} disabled={state === 'working'} onClick={() => { if (link) { moveFocus.current = true; void run(link, false); } }}>{t.confirm}</button>
-        {state === 'working' && <p role="status" className={styles.muted}>{t.busy}</p>}
       </>}
       {phoneParts && <p ref={feedback} tabIndex={-1} className={error ? styles.error : styles.fundNote} role={error ? 'alert' : 'status'}>{phoneParts[0]}{phoneParts.length > 1 && <><a href={`tel:+972${phone.slice(1).replaceAll('-', '')}`}><bdi dir="ltr">{phone}</bdi></a>{phoneParts[1]}</>}</p>}
-      {retry && link && <div className={styles.cancelHelp}><button type="button" className={styles.linkButton} onClick={() => { moveFocus.current = true; void run(link, true); }}>{t.retry}</button></div>}
+      {ready && <>
+        <button type="button" className={`${styles.primary} ${styles.cancelDanger}`} disabled={state === 'working'} onClick={() => {
+          if (link && start) { moveFocus.current = true; setChanged(false); void run(link, start); }
+        }}>{state === 'confirmPending' ? t.retryConfirm : t.confirm}</button>
+        {state === 'working' && <p role="status" className={styles.muted}>{t.busy}</p>}
+      </>}
+      {retry && link && <div className={styles.cancelHelp}><button type="button" className={styles.linkButton} onClick={() => { moveFocus.current = true; void run(link); }}>{t.retry}</button></div>}
       {state !== 'loading' && state !== 'working' && <p className={styles.cancelBack}><a href={home}>{state === 'ready' ? t.keep : t.home}</a></p>}
     </section>
   </main>;

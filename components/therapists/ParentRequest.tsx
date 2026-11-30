@@ -54,12 +54,12 @@ export default function ParentRequest({slug,name,treatment,pricing,duration,cont
    {result.status==='awaiting_time'&&<p>הבקשה הועברה ל{first}. היא תקבע את התאריך והשעה ביומן{contactNumber?' (אפשר גם לתאם איתה ישירות בטלפון)':' לפי ההעדפות שציינתם'}, ותקבלו הודעת WhatsApp למספר שמסרתם. אין להגיע לפני שנמסר לכם מועד.</p>}
    {result.status==='syncing'&&<p>{first} קבעה מועד; רישום האירוע ביומן מושלם כעת.</p>}
    {result.status==='confirmed'&&<p>{(result.can_cancel===true?cancelText.confirmedRequest:cancelText.confirmedRequestShort+' '+cancelText.changeContact).replace('{first}',first)}</p>}
-   {['cancelled','cancelling'].includes(result.status)&&<p ref={cancelFeedback} role="status" tabIndex={-1}>{result.status==='cancelling'?cancelText.pending:result.already?cancelText.already:result.cancelled_by==='parent'?cancelText.cancelled:cancelText.statusCancelled}</p>}
+   {['cancelled','cancelling'].includes(result.status)&&<p ref={cancelFeedback} role="status" tabIndex={-1}>{result.status==='cancelling'?(result.can_cancel===true?cancelText.confirmPending:cancelText.changeContact):result.already?cancelText.already:result.cancelled_by==='parent'?cancelText.cancelled:cancelText.statusCancelled}</p>}
    {result.status==='closed'&&<p>הבקשה נסגרה ואין מועד פעיל. אפשר לשלוח בקשה חדשה או לפנות למכון.</p>}
    <div className="rb-actions"><button disabled={busy||cancelWorking} onClick={()=>void run(loadStatus)}>רענון מצב הבקשה</button>
-    {result.status==='confirmed'&&result.can_cancel===true&&result.starts_at&&<ParentCancelControl busy={busy} endpoint={api} proof={proof.current}
-     date={bookingDate(result.starts_at)} time={bookingTime(result.starts_at)} first={first} onWorkingChange={setCancelWorking}
-     onCancelled={already=>{focusCancel.current=true;setResult((prev:any)=>({...prev,status:'cancelled',cancelled_by:already?null:'parent',already}));}}/>}
+    {result.can_cancel===true&&<ParentCancelControl busy={busy} endpoint={api} proof={proof.current}
+     first={first} recovering={result.status==='cancelling'} onWorkingChange={setCancelWorking}
+     onCancelled={already=>{focusCancel.current=true;setResult((prev:any)=>({...prev,status:'cancelled',can_cancel:false,cancelled_by:already?null:'parent',already}));}}/>}
     {['closed','cancelled'].includes(result.status)&&<a className="rb-button" href={`/therapy/${encodeURIComponent(slug)}`}>{cancelText.newRequest}</a>}</div>
    <label>הקישור האישי למעקב<input dir="ltr" readOnly value={tracking} onFocus={e=>e.currentTarget.select()}/></label><p className="rb-small">שמרו את הקישור במועדפים. הוא אישי; אין להעביר אותו לאחרים.</p>
   </section>:<div className="rb-columns"><section className="rb-card"><h2>איך זה עובד</h2>
