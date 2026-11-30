@@ -5,7 +5,14 @@ import {randomUUID,randomBytes} from 'node:crypto';
 import ts from 'typescript';
 import {PGlite} from '@electric-sql/pglite';
 const require=createRequire(import.meta.url);
-function compile(file,overrides={}){const m={exports:{}};new Function('require','module','exports',ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText)(n=>overrides[n]??(n==='@/lib/shared/national-id'?compile('lib/shared/national-id.ts'):require(n)),m,m.exports);return m.exports;}
+// Pure helpers added with the parent cancellation links; resolved for every compiled module.
+const SHARED_MODS={};
+function sharedMod(n){
+ const files={'@/lib/booking/cancel-copy':'lib/booking/cancel-copy.ts','./cancel-copy':'lib/booking/cancel-copy.ts','@/lib/booking/cancel-tokens':'lib/booking/cancel-tokens.ts','@/lib/http/read-body':'lib/http/read-body.ts'};
+ const f=files[n];if(!f)return undefined;
+ return SHARED_MODS[f]??=compile(f);
+}
+function compile(file,overrides={}){const m={exports:{}};new Function('require','module','exports',ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText)(n=>overrides[n]??sharedMod(n)??(n==='@/lib/shared/national-id'?compile('lib/shared/national-id.ts'):require(n)),m,m.exports);return m.exports;}
 const pg=new PGlite(),schedule=compile('lib/booking/schedule.ts');
 const slots=compile('lib/therapists/request-slots.ts',{'../booking/schedule':schedule});
 const names={
@@ -112,8 +119,8 @@ try{
  }pass('RLS and grants: no anonymous or authenticated database access');
  const treatmentSchema=compile('lib/treatments/schema.ts');
  const timeService=compile('lib/therapists/therapist-time.ts',{'@/lib/supabase':{getSupabaseAdmin:()=>db},'@/lib/moxo/notification':{notifyOnce:async()=>'accepted'},'@/lib/payments/stage3':{parentPayEnabled:()=>false},'./parent-booking':service,'./workflow':{notifyAssignment:async()=>null}});
- const publicRoute=compile('app/api/therapy/[slug]/route.ts',{'@/lib/treatments/schema':treatmentSchema,'@/lib/therapists/parent-booking':{...service,submitBooking:async()=>({received:true})},'@/lib/therapists/therapist-time':timeService});
- const req=(body,origin='https://example.com')=>({ip:'test',headers:new Headers({origin}),nextUrl:new URL('https://example.com/api/therapy/rana'),text:async()=>JSON.stringify(body)});
+ const publicRoute=compile('app/api/therapy/[slug]/route.ts',{'@/lib/treatments/schema':treatmentSchema,'@/lib/therapists/parent-booking':{...service,submitBooking:async()=>({received:true})},'@/lib/therapists/therapist-time':timeService,'@/lib/therapists/parent-cancel':{parentCancelTracked:async()=>({cancelled:false,start:'x'})},'@/lib/booking/cancel-rate':{takeCancelBudget:async()=>{},clientIp:()=>'test',CancelRateError:class extends Error{}}});
+ const req=(body,origin='https://example.com')=>({ip:'test',headers:new Headers({origin}),nextUrl:new URL('https://example.com/api/therapy/rana'),text:async()=>JSON.stringify(body),get body(){return new Response(JSON.stringify(body)).body;}});
  const ctx={params:{slug:'rana'}};
  assert.equal((await publicRoute.POST(req({...make(),action:'request',consent:true,website:''}),ctx)).status,200);
  assert.equal((await publicRoute.POST(req({...make(),action:'request',consent:false,website:''}),ctx)).status,400);

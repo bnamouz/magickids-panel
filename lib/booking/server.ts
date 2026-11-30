@@ -244,7 +244,7 @@ export async function restoreAdhdPayment(bookingId: string, now = Date.now()) {
   if (found.error) return false;
   for (const r of (found.data ?? []) as { id: string; booking_token_expires_at: string | null }[]) {
     const exp = r.booking_token_expires_at;
-    const expires = exp === null || !RENEW_PAYMENT_LINK_ON_CANCEL ? exp : new Date(Math.max(Date.parse(exp) || 0, now + BOOKING_TOKEN_TTL_MS)).toISOString();
+    const expires = exp === null || !RENEW_PAYMENT_LINK_ON_CANCEL ? exp : new Date(Math.max(new Date(exp).getTime() || 0, now + BOOKING_TOKEN_TTL_MS)).toISOString();
     const u = await db.from('adhd_payment_requests').update({ status: 'approved', booking_id: null, booked_at: null, booking_token_expires_at: expires, updated_at: new Date(now).toISOString() })
       .eq('id', r.id).eq('booking_id', bookingId).eq('status', 'booked');
     if (u.error) return false;

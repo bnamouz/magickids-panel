@@ -9,7 +9,14 @@ import {randomUUID} from 'node:crypto';
 import ts from 'typescript';
 import {PGlite} from '@electric-sql/pglite';
 const require=createRequire(import.meta.url);
-function compile(file,overrides={}){const m={exports:{}};new Function('require','module','exports',ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText)(n=>overrides[n]??(n==='@/lib/shared/national-id'?compile('lib/shared/national-id.ts'):require(n)),m,m.exports);return m.exports;}
+// Pure helpers added with the parent cancellation links; resolved for every compiled module.
+const SHARED_MODS={};
+function sharedMod(n){
+ const files={'@/lib/booking/cancel-copy':'lib/booking/cancel-copy.ts','./cancel-copy':'lib/booking/cancel-copy.ts','@/lib/booking/cancel-tokens':'lib/booking/cancel-tokens.ts','@/lib/http/read-body':'lib/http/read-body.ts'};
+ const f=files[n];if(!f)return undefined;
+ return SHARED_MODS[f]??=compile(f);
+}
+function compile(file,overrides={}){const m={exports:{}};new Function('require','module','exports',ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText)(n=>overrides[n]??sharedMod(n)??(n==='@/lib/shared/national-id'?compile('lib/shared/national-id.ts'):require(n)),m,m.exports);return m.exports;}
 let passed=0;const pass=s=>{passed++;console.log('PASS',s);};
 
 // ---------- pure: messages and note validation ----------
