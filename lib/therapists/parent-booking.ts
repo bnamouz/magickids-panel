@@ -94,7 +94,17 @@ export async function bookingStatus(id:string,token:string) {
     .eq('id',id).eq('parent_hash',bookingHash(token)).maybeSingle();
   if(r.error)throw new BookingError('unavailable',503);
   if(!r.data)throw new BookingError('not_found',404);
-  return {...r.data,status:r.data.status==='pending'&&Date.parse(r.data.expires_at)<=Date.now()?'expired':r.data.status};
+  const d=r.data,cancelledBy=d.status==='cancelled'?((await parentCancelledBookings([d.id])).has(d.id)?'parent':'therapist'):null;
+  return {...d,status:d.status==='pending'&&Date.parse(d.expires_at)<=Date.now()?'expired':d.status,
+    can_cancel:(d.status==='confirmed'||d.status==='cancelling')&&Date.parse(d.starts_at)>Date.now(),cancelled_by:cancelledBy};
+}
+/** audit_log action written when the parent cancels from the tracking page (lib/therapists/parent-cancel.ts). */
+export const PARENT_CANCEL_AUDIT='therapy_booking_parent_cancelled';
+/** Ids of booking requests the parent cancelled. Fail-soft (empty set). */
+export async function parentCancelledBookings(ids:string[]){
+  if(!ids.length)return new Set<string>();
+  const r=await getSupabaseAdmin().from('audit_log').select('entity_id').eq('action',PARENT_CANCEL_AUDIT).in('entity_id',ids.slice(0,500));
+  return new Set<string>(r.error?[]:(r.data??[]).map(x=>x.entity_id as string));
 }
 export async function therapistBookingData(therapistId:string,slug?:string) {
   const p=await bookingProfile(slug);
@@ -107,10 +117,12 @@ export async function therapistBookingData(therapistId:string,slug?:string) {
     .select('id,patient_name,national_id,contact_name,phone,availability,status,scheduled_at,duration_minutes,calendar_sync,created_at,parent_hash')
     .eq('therapist_id',therapistId).order('created_at',{ascending:false}).limit(200);
   if(referrals.error)throw new BookingError('unavailable',503);
+  const byParent=await parentCancelledBookings((r.data??[]).filter(x=>x.status==='cancelled').map(x=>x.id));
   return {name:p.therapist.name,treatment:treatmentLabels(p.therapist.treatments),slug:p.slug,availability:p.availability,version:p.version,
     booking_mode:p.booking_mode??'slots',pricing:Array.isArray(p.pricing)?p.pricing:[],
     referrals:(referrals.data??[]).map(({parent_hash,...r})=>({...r,from_parent_page:!!parent_hash})),
-    requests:(r.data??[]).map(r=>({...r,status:r.status==='pending'&&Date.parse(r.expires_at)<=Date.now()?'expired':r.status}))};
+    requests:(r.data??[]).map(r=>({...r,status:r.status==='pending'&&Date.parse(r.expires_at)<=Date.now()?'expired':r.status,
+      cancelled_by:r.status==='cancelled'?(byParent.has(r.id)?'parent' as const:'therapist' as const):null}))};
 }
 export async function saveBookingHours(therapistId:string,version:number,availability:unknown) {
   const value=validateRequestAvailability(availability);

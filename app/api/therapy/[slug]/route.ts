@@ -2,6 +2,9 @@ import { NextRequest,NextResponse } from 'next/server';
 import { z } from 'zod';
 import { treatmentSchema } from '@/lib/treatments/schema';
 import { BookingError,bookingProfile,publicBookingSlots,submitBooking,bookingStatus } from '@/lib/therapists/parent-booking';
+import { parentCancelTracked } from '@/lib/therapists/parent-cancel';
+import { CancelRateError,clientIp,takeCancelBudget } from '@/lib/booking/cancel-rate';
+import { readBoundedBody } from '@/lib/http/read-body';
 import { isTherapistTime,therapistTimeInfo,submitTherapistTimeRequest,therapistTimeStatus } from '@/lib/therapists/therapist-time';
 export const dynamic='force-dynamic';
 export const maxDuration=60;
@@ -17,8 +20,14 @@ export async function GET(_req:NextRequest,{params}:Ctx){
 export async function POST(req:NextRequest,{params}:Ctx){
  if(req.headers.get('origin')!==req.nextUrl.origin)return reply({error:'forbidden'},403);
  try{
-  const raw=await req.text();if(raw.length>4096)return reply({error:'invalid_request'},413);
+  const raw=await readBoundedBody(req,4096);if(raw===null)return reply({error:'invalid_request'},413);
   const b=JSON.parse(raw),c=capability.parse(b);
+  if(b.action==='cancel'){
+   // Parent cancels from the tracking page; the tracking token opens only its own record. A confirm echoes the preview's start.
+   const preview=b.preview===true,start=preview?undefined:z.string().datetime({offset:true}).max(40).parse(b.start);
+   try{await takeCancelBudget(clientIp(req));}catch(e){return reply({error:e instanceof CancelRateError?e.code:'unavailable'},e instanceof CancelRateError?e.status:503);}
+   return reply(await parentCancelTracked(c.id,c.token,preview,start));
+  }
   if(b.action==='status'){
    // Slot requests and therapist-set requests live in different tables; the
    // capability token only opens the record it was issued for.
@@ -37,5 +46,5 @@ export async function POST(req:NextRequest,{params}:Ctx){
   }
   const start=z.string().datetime().parse(b.start);
   return reply(await submitBooking({...c,...fields,start},ip,params.slug));
- }catch(e){return reply({error:e instanceof BookingError?e.message:e instanceof z.ZodError?'invalid_request':'unavailable'},e instanceof BookingError?e.status:e instanceof z.ZodError?400:503);}
+ }catch(e){return reply({error:e instanceof BookingError?e.message:e instanceof z.ZodError||e instanceof SyntaxError?'invalid_request':'unavailable'},e instanceof BookingError?e.status:e instanceof z.ZodError||e instanceof SyntaxError?400:503);}
 }

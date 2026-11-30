@@ -1,6 +1,6 @@
 'use client';
 import { useState } from 'react';
-import { confirmationLabels, confirmationMessage, type ConfirmationLanguage, type ConfirmationResult } from '@/lib/appointments/confirmation-copy';
+import { CANCEL_LINK_PLACEHOLDER, confirmationLabels, confirmationMessage, type ConfirmationLanguage, type ConfirmationResult } from '@/lib/appointments/confirmation-copy';
 
 export type NoticeOptions = {
   email: boolean; whatsapp: boolean; language: ConfirmationLanguage; consentConfirmed: boolean;
@@ -20,7 +20,7 @@ export function ConfirmationFields({ value, onChange, email, phone, start, locat
       <label><input type="checkbox" checked={value.whatsapp} onChange={e => onChange({ ...value, whatsapp: e.target.checked })} /> וואטסאפ</label>
       <label>שפת ההודעה <select aria-label="שפת הודעת האישור" className="border rounded p-1" value={value.language} onChange={e => onChange({ ...value, language: e.target.value as ConfirmationLanguage })}><option value="he">עברית</option><option value="ar">العربية</option></select></label>
     </div>
-    {start && Number.isFinite(Date.parse(start)) && <pre className="whitespace-pre-wrap font-sans bg-slate-50 rounded p-3" dir="rtl">{confirmationMessage(start, location ?? null, value.language)}</pre>}
+    {start && Number.isFinite(Date.parse(start)) && <pre className="whitespace-pre-wrap font-sans bg-slate-50 rounded p-3" dir="rtl">{confirmationMessage(start, location ?? null, value.language, CANCEL_LINK_PLACEHOLDER)}</pre>}
     {(value.email || value.whatsapp) && <label className="flex items-start gap-2">
       <input type="checkbox" className="mt-1" checked={value.consentConfirmed} onChange={e => onChange({ ...value, consentConfirmed: e.target.checked })} />
       <span>בדקתי את פרטי ההורה ואת הנוסח, וקיימת הסכמה לקבלת עדכוני תור בערוצים שסומנו, כולל וואטסאפ אם נבחר.</span>

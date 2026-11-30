@@ -43,6 +43,6 @@ export type TreatmentChange = {
   new_at: string | null;      // new appointment time (ISO), only for 'rescheduled'
   note: string | null;        // therapist's message / remark
   whatsapp: string | null;    // 'accepted' | 'skipped' | 'failed' | 'unknown' | 'not_configured' | null
-  by: 'therapist' | 'staff';
+  by: 'therapist' | 'staff' | 'parent';
   created_at: string;
 };

@@ -8,6 +8,10 @@ import { randomUUID } from 'node:crypto';
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { notifyOnce } from '@/lib/moxo/notification';
 import { syncTreatment } from './calendar';
+import { cancelUrlOrNull } from '@/lib/booking/cancel-tokens';
+/** Copy editor: staffCancelLabels.cancelledByParentHistory. */
+export const CANCEL_LINK_PLACEHOLDER = '[קישור ביטול אישי]';
+export const PARENT_CANCELLED_HISTORY = 'בוטל על ידי ההורה דרך הקישור האישי';
 import { publicBookingSlots } from './parent-booking';
 import { changeReasonLabel, removalReasonLabel, type ChangeKind, type TreatmentChange } from './change-reasons';
 import { ChangeError, buildChangeMessage, validateChange, validateRemoval } from './change-message';
@@ -61,7 +65,9 @@ export async function previewChange(requestId: string, a: ChangeActor, b: { kind
   const row = await load(requestId, a);
   requireScheduled(row);
   const text = buildChangeMessage({ kind: b.kind, language: row.language, contactName: row.contact_name, patientName: row.patient_name,
-    therapistName: await therapistName(a, row), previousAt: row.scheduled_at!, newAt, reason, note });
+    therapistName: await therapistName(a, row), previousAt: row.scheduled_at!, newAt, reason, note,
+    // The parent's personal link is not shown to the therapist; a placeholder marks where it goes.
+    cancelLink: b.kind === 'reschedule' && cancelUrlOrNull('treatment', requestId, 'he') ? CANCEL_LINK_PLACEHOLDER : null });
   return { text };
 }
 
@@ -86,8 +92,9 @@ export async function rescheduleTreatment(requestId: string, a: ChangeActor, b: 
   const calendar = await syncTreatment(requestId).catch(() => 'failed');
   let whatsapp: string = 'skipped';
   if (b.notify) {
+    const lang = row.language === 'ar' || row.language === 'en' ? row.language : 'he';
     const text = buildChangeMessage({ kind: 'reschedule', language: row.language, contactName: row.contact_name, patientName: row.patient_name,
-      therapistName: await therapistName(a, row), previousAt: row.scheduled_at!, newAt: start, reason, note });
+      therapistName: await therapistName(a, row), previousAt: row.scheduled_at!, newAt: start, reason, note, cancelLink: cancelUrlOrNull('treatment', requestId, lang) });
     whatsapp = await sendToParents(changeId, row, text);
   }
   return { status: 'rescheduled' as const, calendar, whatsapp };
@@ -138,10 +145,10 @@ export async function listTreatmentChanges(requestIds: string[]): Promise<Record
   const r = await getSupabaseAdmin().from('treatment_request_changes').select('id,request_id,kind,reason,previous_at,new_at,note,whatsapp,actor,created_at')
     .in('request_id', ids).order('created_at', { ascending: false }).limit(Math.min(ids.length * 20, 2000));
   if (r.error) return out;
-  for (const c of (r.data ?? []) as { id: string; request_id: string; kind: ChangeKind; reason: string; previous_at: string | null; new_at: string | null; note: string | null; whatsapp: string | null; actor: 'therapist' | 'staff'; created_at: string }[]) {
+  for (const c of (r.data ?? []) as { id: string; request_id: string; kind: ChangeKind; reason: string; previous_at: string | null; new_at: string | null; note: string | null; whatsapp: string | null; actor: 'therapist' | 'staff' | 'parent'; created_at: string }[]) {
     const list = out[c.request_id];
     if (!list || list.length >= 5) continue;
-    list.push({ id: c.id, kind: c.kind, reason: c.reason, reason_label: c.kind === 'removed' ? removalReasonLabel(c.reason) : changeReasonLabel(c.reason),
+    list.push({ id: c.id, kind: c.kind, reason: c.reason, reason_label: c.actor === 'parent' ? PARENT_CANCELLED_HISTORY : c.kind === 'removed' ? removalReasonLabel(c.reason) : changeReasonLabel(c.reason),
       previous_at: c.previous_at, new_at: c.new_at, note: c.note, whatsapp: c.whatsapp, by: c.actor, created_at: c.created_at });
   }
   return out;
