@@ -148,6 +148,46 @@ test('messages: confirmation (he/ar), reschedule block after the note, fallback 
   assert.ok(!changeMsg.buildChangeMessage({ ...base, kind: 'reschedule' }).includes('בטלו בבקשה'));
 });
 
+test('therapist-time WhatsApp: payment line (flagged, after the cost) and the cancel block both present; neither depends on the other', async () => {
+  const sent = [];
+  let parentPay = true;
+  const req = { id: randomUUID(), contact_name: 'דנה', patient_name: 'נועם', phone: '+972500000000', status: 'scheduled', scheduled_at: '2099-10-21T13:00:00Z', duration_minutes: 45, calendar_sync: 'synced', therapist_id: 't1', availability: 'סוג טיפול: טיפול רגיל' };
+  const chain = { select: () => chain, eq: () => chain, maybeSingle: async () => ({ data: req, error: null }) };
+  const tt = compile('lib/therapists/therapist-time.ts', {
+    '@/lib/supabase': { getSupabaseAdmin: () => ({ from: () => chain }) },
+    '@/lib/moxo/notification': { notifyOnce: async (key, phone, text) => { sent.push({ key, text }); return 'accepted'; } },
+    '@/lib/payments/stage3': { parentPayEnabled: () => parentPay },
+    './parent-booking': { bookingProfile: async () => ({ booking_mode: 'therapist_time', therapist_id: 't1', therapist: { name: 'רנא כהן', treatments: [] }, pricing: [{ key: 'regular', label: 'טיפול רגיל', price: 300, duration: 45 }] }), treatmentLabels: () => ({ he: 'טיפול' }) },
+    './workflow': { notifyAssignment: async () => null },
+  });
+  const pay = 'לתשלום בכרטיס אשראי: https://app.magickidsinstitute.com/pay?service=therapy&lang=he';
+  const old = process.env.UPAY_TREATMENT_CONFIRMATION_LINK_ENABLED;
+  try {
+    process.env.UPAY_TREATMENT_CONFIRMATION_LINK_ENABLED = '1';
+    await tt.notifyTherapistTimeSet(req.id);
+    let lines = sent.at(-1).text.split('\n');
+    const cost = lines.findIndex(l => l.startsWith('עלות המפגש: 300 ₪'));
+    assert.ok(cost > 0); assert.equal(lines[cost + 1], pay); assert.ok(lines[cost + 2].startsWith('כתובת:'));
+    const cancel = lines.findIndex(l => l.includes('/book/cancel?lang=he#kind=treatment&id=' + req.id));
+    assert.ok(cancel > cost + 1, 'cancel link after the payment line');
+    assert.ok(lines.at(-1).startsWith('לשינוי מועד השיבו'));
+    assert.equal(sent.at(-1).key, `therapy-time-set:${req.id}:${req.scheduled_at}`);
+    // Payment off: cancel block stays, no payment line.
+    delete process.env.UPAY_TREATMENT_CONFIRMATION_LINK_ENABLED;
+    await tt.notifyTherapistTimeSet(req.id);
+    assert.ok(!sent.at(-1).text.includes('/pay?')); assert.ok(sent.at(-1).text.includes('kind=treatment'));
+    // No cancel secret: payment line stays, old contact line returns.
+    process.env.UPAY_TREATMENT_CONFIRMATION_LINK_ENABLED = '1';
+    const secret = process.env.BOOKING_HASH_SECRET; delete process.env.BOOKING_HASH_SECRET;
+    try { await tt.notifyTherapistTimeSet(req.id); } finally { process.env.BOOKING_HASH_SECRET = secret; }
+    lines = sent.at(-1).text.split('\n');
+    assert.ok(lines.includes(pay)); assert.ok(!sent.at(-1).text.includes('/book/cancel'));
+    assert.ok(lines.at(-1).startsWith('לשינוי או ביטול השיבו'));
+  } finally {
+    if (old === undefined) delete process.env.UPAY_TREATMENT_CONFIRMATION_LINK_ENABLED; else process.env.UPAY_TREATMENT_CONFIRMATION_LINK_ENABLED = old;
+  }
+});
+
 async function appt(extra = {}) {
   const id = randomUUID(), start = extra.scheduled_at ?? future();
   const ev = 'appt' + id.replaceAll('-', '');
