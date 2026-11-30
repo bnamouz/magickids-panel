@@ -136,11 +136,12 @@ export async function parentCancelTracked(id: string, token: string, preview: bo
 
 /** Treatment worker: re-attempts the therapist email of recent parent cancellations whose send never started (no
  *  clinic_notifications row, or still 'pending'). Never re-sends 'sending'/'unknown'/'accepted' (emailOnce). */
+const SCAN = 1000, PER_RUN = 20; // a week of parent cancellations is far below SCAN
 export async function recoverParentCancelEmails(now = Date.now()) {
   const db = getSupabaseAdmin(), since = new Date(now - 7 * 864e5).toISOString();
   const [changes, bookings] = await Promise.all([
-    db.from('treatment_request_changes').select('id,request_id,therapist_id,previous_at').eq('actor', 'parent').eq('kind', 'cancelled').gt('created_at', since).order('created_at', { ascending: false }).limit(20),
-    db.from('audit_log').select('entity_id').eq('action', PARENT_CANCEL_AUDIT).gt('created_at', since).order('created_at', { ascending: false }).limit(20),
+    db.from('treatment_request_changes').select('id,request_id,therapist_id,previous_at').eq('actor', 'parent').eq('kind', 'cancelled').gt('created_at', since).order('created_at', { ascending: false }).limit(SCAN),
+    db.from('audit_log').select('entity_id').eq('action', PARENT_CANCEL_AUDIT).gt('created_at', since).order('created_at', { ascending: false }).limit(SCAN),
   ]);
   const jobs: { key: string; run: () => Promise<unknown> }[] = [];
   for (const c of changes.data ?? []) jobs.push({ key: `parent-cancel:treatment:${c.id}`, run: async () => {
@@ -151,11 +152,14 @@ export async function recoverParentCancelEmails(now = Date.now()) {
     const b = await db.from('therapist_booking_requests').select('therapist_id,status,starts_at,patient_name').eq('id', a.entity_id).maybeSingle();
     if (b.data?.status === 'cancelled') await mailTherapist(`parent-cancel:booking:${a.entity_id}`, b.data.therapist_id, 'booking', b.data.patient_name, b.data.starts_at);
   } });
-  if (!jobs.length) return 0;
-  const sent = await db.from('clinic_notifications').select('id,state').in('id', jobs.map(j => j.key));
-  if (sent.error) return 0;
-  const state = new Map((sent.data ?? []).map(x => [x.id as string, x.state as string]));
-  let n = 0;
-  for (const j of jobs) { const s = state.get(j.key); if (s === undefined || s === 'pending') { await j.run().catch(() => null); n++; } }
-  return n;
+  // Filter out finished sends first, then cap the work: already-sent rows never crowd out an unsent one.
+  const state = new Map<string, string>();
+  for (let i = 0; i < jobs.length; i += 100) {
+    const sent = await db.from('clinic_notifications').select('id,state').in('id', jobs.slice(i, i + 100).map(j => j.key));
+    if (sent.error) return 0;
+    for (const x of sent.data ?? []) state.set(x.id as string, x.state as string);
+  }
+  const todo = jobs.filter(j => { const s = state.get(j.key); return s === undefined || s === 'pending'; }).slice(0, PER_RUN);
+  for (const j of todo) await j.run().catch(() => null);
+  return todo.length;
 }

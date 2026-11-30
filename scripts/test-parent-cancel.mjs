@@ -340,6 +340,18 @@ test('therapist email: a lost send (outage) is recovered by the worker once; acc
   assert.equal(mails.length, 1, 'uncertain send is not repeated');
 });
 
+test('therapist email recovery: 20+ newer accepted cancellations do not starve an older unsent one', async () => {
+  mails.length = 0;
+  const old = await treatment();
+  mailDown = true; assert.deepEqual(await pc.parentCancelTreatment(old.id, false, old.start), { cancelled: true }); mailDown = false;
+  await pg.query("update treatment_request_changes set created_at=now()-interval '1 day' where request_id=$1", [old.id]);
+  for (let i = 0; i < 22; i++) { const t = await treatment(); await pc.parentCancelTreatment(t.id, false, t.start); }
+  const before = mails.length;
+  await pc.recoverParentCancelEmails();
+  const oldKey = (await pg.query('select id from treatment_request_changes where request_id=$1', [old.id])).rows[0].id;
+  assert.equal(mails.length, before + 1); assert.equal(mails.at(-1).id, `parent-cancel:treatment:${oldKey}`);
+});
+
 async function tbr(status = 'confirmed', start = future()) {
   const id = randomUUID();
   await pg.query("insert into therapist_booking_requests(id,therapist_id,status,starts_at,patient_name,parent_hash) values($1,$2,$3,$4,'מאיה',$5)", [id, tid, status, start, 'h:tok-' + id]);
