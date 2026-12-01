@@ -4,18 +4,17 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useId, useRef, useState } from 'react';
 
 const MAX_REPLY_LENGTH = 1500;
-const PENDING_TTL = 30 * 60 * 1000;
 const failureText: Record<number, { code: string; text: string }> = {
   400: { code: 'invalid_request', text: 'לא ניתן לשלוח את הטקסט כפי שנכתב. יש להזין 1 עד 1,500 תווים ולהסיר תווים שאינם נתמכים.' },
   403: { code: 'forbidden', text: 'נדרשת התחברות מחדש.' },
   404: { code: 'not_found', text: 'השיחה לא נמצאה. רעננו את הדף ובחרו שוב את השיחה.' },
   429: { code: 'rate_limited', text: 'נשלחו הרבה הודעות בזמן קצר. נסו שוב בעוד כמה דקות.' },
 };
-const failed = 'ההודעה לא נשלחה. נסו שוב.';
+const failedWhilePaused = 'ההודעה לא נשלחה. הבוט נשאר מושהה בשיחה. נסו שוב, או חדשו את המענה האוטומטי.';
 const uncertain = 'לא ודאי שההודעה נשלחה. בדקו בוואטסאפ של המכון לפני שליחה חוזרת.';
 const storageBlocked = 'לא ניתן לשמור את פרטי ניסיון השליחה בלשונית. ההודעה לא נשלחה.';
-type Feedback = { tone: 'success' | 'warning' | 'error'; text: string };
 type PendingReply = { client_id: string; text_hash: string; created_at: number };
+type Feedback = { tone: 'success' | 'warning' | 'error'; text: string; pending?: PendingReply };
 
 const normalize = (text: string) => text.replace(/\r\n?/g, '\n').trim();
 const sha256 = async (text: string) => {
@@ -35,12 +34,16 @@ function readPending(key: string): PendingReply | null {
   if (!value || typeof value.client_id !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value.client_id) ||
       typeof value.text_hash !== 'string' || !/^[0-9a-f]{64}$/.test(value.text_hash) ||
       typeof value.created_at !== 'number' || !Number.isSafeInteger(value.created_at)) throw new Error('reply_pending_invalid');
-  if (Date.now() - value.created_at >= PENDING_TTL) { dropPending(key); return null; }
   return { client_id: value.client_id, text_hash: value.text_hash, created_at: value.created_at };
 }
-function rememberPending(key: string, textHash: string) {
+function rememberPending(key: string, textHash: string, checkedClientId?: string) {
   const current = readPending(key);
-  if (current?.text_hash === textHash) return current;
+  if (checkedClientId) {
+    // Confirmation applies to this exact old attempt, not to a newer attempt made in the meantime.
+    if (current?.client_id !== checkedClientId || current.text_hash !== textHash) return null;
+  } else if (current?.text_hash === textHash) {
+    return current;
+  }
   // Compare complete wording on Send, not per-keystroke: retyping after reload must not evict the old ID.
   const pending = { client_id: crypto.randomUUID(), text_hash: textHash, created_at: Date.now() };
   const raw = JSON.stringify(pending);
@@ -61,18 +64,35 @@ export default function WhatsAppInboxReply({ chatPhone, needsStaff, pauseHours }
   const [markHandled, setMarkHandled] = useState(true);
   const [sending, setSending] = useState(false);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
+  const [matchedDraft, setMatchedDraft] = useState<{ text: string; clientId: string } | null>(null);
   const [sentId, setSentId] = useState<string | null>(null);
   const draftValue = useRef('');
   const inFlight = useRef(false);
   const latestInput = useRef<HTMLTextAreaElement>(null);
+  const normalizedDraft = normalize(draft);
+  const unresolved = feedback?.pending;
+  const checkedClientId = unresolved && matchedDraft?.clientId === unresolved.client_id && matchedDraft.text === normalizedDraft
+    ? unresolved.client_id : undefined;
 
   useEffect(() => {
     let active = true;
     void replyKey(chatPhone).then(key => {
-      if (active && !inFlight.current && readPending(key)) setFeedback({ tone: 'warning', text: uncertain });
+      if (!active || inFlight.current) return;
+      const pending = readPending(key);
+      if (pending) setFeedback({ tone: 'warning', text: uncertain, pending });
     }).catch(() => { /* Storage is verified again before any send. */ });
     return () => { active = false; };
   }, [chatPhone]);
+
+  // After a reload no raw draft is restored. Show the confirmation only once the retyped text matches.
+  useEffect(() => {
+    if (!unresolved || !normalizedDraft) return;
+    let active = true;
+    void sha256(normalizedDraft).then(hash => {
+      if (active && hash === unresolved.text_hash) setMatchedDraft({ text: normalizedDraft, clientId: unresolved.client_id });
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [normalizedDraft, unresolved]);
 
   // The list is server-rendered. Wait for router.refresh() to insert the specific message before moving focus.
   useEffect(() => {
@@ -96,7 +116,7 @@ export default function WhatsAppInboxReply({ chatPhone, needsStaff, pauseHours }
     return () => { observer.disconnect(); window.clearTimeout(timeout); };
   }, [sentId]);
 
-  async function send() {
+  async function send(confirmedClientId?: string) {
     const text = normalize(draftValue.current);
     if (inFlight.current || !text || text.length > MAX_REPLY_LENGTH) return;
     const wantsHandled = needsStaff && markHandled;
@@ -104,12 +124,17 @@ export default function WhatsAppInboxReply({ chatPhone, needsStaff, pauseHours }
     setSending(true);
     setFeedback(null);
     setSentId(null);
-    let postStarted = false;
+    let pending: PendingReply | null = null;
+    const showUncertain = () => {
+      if (pending) setMatchedDraft({ text, clientId: pending.client_id });
+      setFeedback({ tone: 'warning', text: uncertain, pending: pending ?? undefined });
+    };
     try {
       const [key, textHash] = await Promise.all([replyKey(chatPhone), sha256(text)]);
-      const { client_id } = rememberPending(key, textHash);
+      pending = rememberPending(key, textHash, confirmedClientId);
+      if (!pending) { showUncertain(); router.refresh(); return; }
+      const { client_id } = pending;
       // Persisted and read back before making a request with side effects.
-      postStarted = true;
       const response = await fetch('/api/admin/whatsapp-inbox', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -128,10 +153,10 @@ export default function WhatsAppInboxReply({ chatPhone, needsStaff, pauseHours }
           setFeedback({ tone: 'error', text: known.text });
         } else if (response.status === 502 && result?.error === 'send_failed') {
           resolvePending(key, client_id);
-          setFeedback({ tone: 'error', text: failed });
+          setFeedback({ tone: 'error', text: failedWhilePaused });
           router.refresh();
         } else {
-          setFeedback({ tone: 'warning', text: uncertain });
+          showUncertain();
         }
         return;
       }
@@ -147,16 +172,17 @@ export default function WhatsAppInboxReply({ chatPhone, needsStaff, pauseHours }
         router.refresh();
       } else if (duplicate && result.prior_state === 'failed') {
         resolvePending(key, client_id);
-        setFeedback({ tone: 'error', text: failed });
+        setFeedback({ tone: 'error', text: 'ההודעה לא נשלחה. נסו שוב.' });
         router.refresh();
       } else if (result?.ok === true && (result.state === 'uncertain' || duplicate)) {
-        setFeedback({ tone: 'warning', text: uncertain });
+        showUncertain();
         router.refresh();
       } else {
-        setFeedback({ tone: 'warning', text: uncertain });
+        showUncertain();
       }
     } catch {
-      setFeedback(postStarted ? { tone: 'warning', text: uncertain } : { tone: 'error', text: storageBlocked });
+      if (pending) showUncertain();
+      else setFeedback({ tone: 'error', text: storageBlocked });
     } finally {
       inFlight.current = false;
       setSending(false);
@@ -193,7 +219,7 @@ export default function WhatsAppInboxReply({ chatPhone, needsStaff, pauseHours }
       לסמן כטופל אחרי השליחה
     </label>}
     <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center">
-      <button type="button" onClick={send} disabled={sending || !normalize(draft) || normalize(draft).length > MAX_REPLY_LENGTH}
+      <button type="button" onClick={() => send()} disabled={sending || !normalizedDraft || normalizedDraft.length > MAX_REPLY_LENGTH}
         className="min-h-11 shrink-0 rounded-full bg-teal-700 px-6 py-2 text-sm font-bold text-white hover:bg-teal-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-800 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-600">
         {sending ? 'שולחים…' : 'שליחה'}
       </button>
@@ -202,5 +228,9 @@ export default function WhatsAppInboxReply({ chatPhone, needsStaff, pauseHours }
         {feedback?.text}
       </p>
     </div>
+    {checkedClientId && <button type="button" onClick={() => send(checkedClientId)} disabled={sending}
+      className="min-h-11 w-full rounded-full border border-amber-700 bg-white px-4 py-2 text-sm font-semibold text-amber-900 hover:bg-amber-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-800 disabled:opacity-50 sm:w-auto">
+      בדקתי בוואטסאפ, ההודעה לא הגיעה. לשלוח שוב
+    </button>}
   </div>;
 }
