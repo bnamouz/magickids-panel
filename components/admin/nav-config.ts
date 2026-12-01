@@ -36,6 +36,7 @@ export const NAV_FOLDERS: NavFolder[] = [
     ['/admin/recruitment', 'גיוס מטפלים'],
     ['/admin/google-calendars', 'יומני גוגל — שיתוף'],
     ['/admin/system-health', 'בריאות המערכת'],
+    ['/admin/store', 'חנות MKS'],
   ] },
 ];
 export const DASHBOARD_HREF = '/admin/dashboard';

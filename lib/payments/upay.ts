@@ -177,6 +177,8 @@ export const NULL_CURRENCY_STAGE3_PURPOSES: readonly string[] = ['payment_link',
 export function nullCurrencyAccepted(purpose: string | undefined, env: Env = process.env) {
   if (NULL_CURRENCY_ACCEPTED_FOR.includes(purpose ?? '')) return true;
   if (NULL_CURRENCY_STAGE3_PURPOSES.includes(purpose ?? '')) return env.UPAY_STAGE3_ACCEPT_NULL_CURRENCY === '1';
+  // MKS store: its own default-off owner decision, same meaning as the Stage 3 gate.
+  if (purpose === 'store_order') return env.UPAY_STORE_ACCEPT_NULL_CURRENCY === '1';
   return env.UPAY_ACCEPT_NULL_CURRENCY === '1' && NULL_CURRENCY_OPT_IN_PURPOSES.includes(purpose ?? '');
 }
 /** Whole agorot, or null when the value is not a finite positive amount with at most 2 decimals. */

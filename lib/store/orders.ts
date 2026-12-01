@@ -1,0 +1,62 @@
+import { getSupabaseAdmin } from '@/lib/supabase';
+import type { UpayPaymentRow } from '@/lib/payments/upay-service';
+import { STORE_BUSINESS, STORE_CANCEL_URL, STORE_TERMS_URL } from './business';
+import { hashOrderToken, ORDER_TOKEN_RE } from './session';
+import { PICKUP, type OrderPayment, type OrderStatus, type OrderView } from './shared';
+
+export type OrderRow = {
+  id: string; number: string; status: Exclude<OrderStatus, 'expired'>; name: string | null; phone: string | null; email: string | null;
+  note: string | null; language: 'he' | 'ar' | 'en'; total_agorot: number; upay_payment_id: string | null; paid_at: string | null;
+  review_reason: string | null; extra_cashiers: string[]; created_at: string; expires_at: string; ready_at: string | null;
+  collected_at: string | null; cancelled_at: string | null; notified_at: string | null; redacted_at: string | null;
+};
+export type ItemRow = { product_id: string; name_he: string; qty: number; unit_agorot: number; line_agorot: number;
+  brand: string | null; model: string | null; manufacturer: string | null; country_of_origin: string | null; warranty_he: string | null;
+  age_months: number | null; under3_warning: boolean; small_parts_warning: boolean };
+const db = () => getSupabaseAdmin();
+
+export function viewStatus(o: Pick<OrderRow, 'status' | 'expires_at' | 'review_reason'>, pay: Pick<UpayPaymentRow, 'status'> | null, now = Date.now()): OrderStatus {
+  if (o.status === 'awaiting_payment' && (pay?.status === 'mismatch' || o.review_reason)) return 'review';
+  if (o.status === 'awaiting_payment' && Date.parse(o.expires_at) <= now && pay?.status !== 'paid') return 'expired';
+  return o.status;
+}
+export function viewPayment(o: Pick<OrderRow, 'status' | 'paid_at' | 'review_reason'>, pay: Pick<UpayPaymentRow, 'status'> | null): OrderPayment {
+  if (o.review_reason || pay?.status === 'mismatch') return 'review';
+  if (o.paid_at || pay?.status === 'paid') return 'paid';
+  if (pay?.status === 'failed') return 'failed';
+  return pay ? 'pending' : null;
+}
+export async function orderItems(id: string): Promise<ItemRow[]> {
+  const { data, error } = await db().from('store_order_items').select('product_id,name_he,brand,model,manufacturer,country_of_origin,warranty_he,age_months,under3_warning,small_parts_warning,qty,unit_agorot,line_agorot').eq('order_id', id).order('name_he');
+  if (error) throw Error('db_read');
+  return (data ?? []) as ItemRow[];
+}
+export async function orderPayment(o: Pick<OrderRow, 'upay_payment_id'>): Promise<UpayPaymentRow | null> {
+  if (!o.upay_payment_id) return null;
+  const { data, error } = await db().from('upay_payments').select('*').eq('id', o.upay_payment_id).eq('purpose', 'store_order').maybeSingle();
+  if (error) throw Error('db_read');
+  return data as UpayPaymentRow | null;
+}
+export async function orderById(id: string): Promise<OrderRow | null> {
+  const { data, error } = await db().from('store_orders').select('*').eq('id', id).maybeSingle();
+  if (error) throw Error('db_read');
+  return data as OrderRow | null;
+}
+export async function orderByToken(token: string): Promise<OrderRow | null> {
+  if (!ORDER_TOKEN_RE.test(token)) return null;
+  const { data, error } = await db().from('store_orders').select('*').eq('token_hash', hashOrderToken(token)).maybeSingle();
+  if (error) throw Error('db_read');
+  return data as OrderRow | null;
+}
+/** Customer view: no name, phone, email, note, reference or cashier. */
+export async function publicOrderView(o: OrderRow): Promise<OrderView> {
+  const [items, pay] = await Promise.all([orderItems(o.id), orderPayment(o)]);
+  return {
+    number: o.number, status: viewStatus(o, pay), payment: viewPayment(o, pay),
+    items: items.map(i => ({ name: i.name_he, qty: i.qty, unit_agorot: i.unit_agorot, line_agorot: i.line_agorot, brand: i.brand, model: i.model,
+      manufacturer: i.manufacturer, country_of_origin: i.country_of_origin, warranty: i.warranty_he,
+      age_months: i.age_months, under3_warning: i.under3_warning, small_parts_warning: i.small_parts_warning })),
+    total_agorot: o.total_agorot, created_at: o.created_at, paid_at: o.paid_at, pickup: PICKUP,
+    business: STORE_BUSINESS, terms_url: STORE_TERMS_URL, cancel_url: STORE_CANCEL_URL,
+  };
+}

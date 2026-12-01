@@ -20,7 +20,7 @@ export function verifyInterval(attempts: number, force = false) {
 /** Rows in these states may still be (re)checked with UPAY. 'paid' is final; 'mismatch' waits for a person. */
 const OPEN = ['created', 'failed'];
 
-export type UpayPurpose = 'test' | 'adhd_payment' | 'prescription_renewal' | 'payment_link';
+export type UpayPurpose = 'test' | 'adhd_payment' | 'prescription_renewal' | 'payment_link' | 'store_order';
 export type UpayStatus = 'created' | 'paid' | 'failed' | 'mismatch';
 export type CallbackRecord = { received_at: string; count: number; method: string; content_type: string | null; param_names: string[]; values: Record<string, string> };
 export type UpayPaymentRow = {

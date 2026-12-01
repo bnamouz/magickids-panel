@@ -7,7 +7,8 @@ const known = (value: string): BusinessField => ({ value, todo: false });
 const todo = (hint: string): BusinessField => ({ value: `TODO-OWNER: ${hint}`, todo: true });
 
 export const STORE_BUSINESS: StoreBusiness = {
-  name: known('MAGIC KIDS STORE · מכון ילדי הקסם'),
+  // Script-neutral brand; the localized institute name comes from the UI copy.
+  name: known('MAGIC KIDS STORE'),
   legal_name: todo('שם העוסק הרשום'),
   business_number: todo('מספר עוסק / ח.פ.'),
   address: todo('כתובת העסק'),
@@ -16,6 +17,20 @@ export const STORE_BUSINESS: StoreBusiness = {
   email: todo('כתובת מייל לפניות החנות'),
   pickup: { he: todo('כתובת איסוף עצמי במכון בשפרעם'), ar: todo('عنوان الاستلام الذاتي في المعهد في شفاعمرو'), en: todo("Pickup address at the institute in Shefa-'Amr") },
   pickup_hours: todo('שעות איסוף'),
+  receipt: todo('אופן הפקת קבלה / חשבונית מס'),
+  terms_approved: todo('אישור הבעלים לנוסח התקנון ומדיניות הביטול (גרסה/תאריך)'),
 };
 export const STORE_TERMS_URL = '/store/terms';
 export const STORE_CANCEL_URL = '/store/cancel';
+
+const unset = (f: BusinessField) => f.todo || !f.value.trim() || /TODO/i.test(f.value);
+export const storeBusinessReady = () => missingBusinessFields().length === 0;
+/** Fields still marked TODO-OWNER. The public store cannot be enabled while any remain (see storeEnabled). */
+export function missingBusinessFields(b: StoreBusiness = STORE_BUSINESS) {
+  const out: string[] = [];
+  for (const [k, v] of Object.entries(b)) {
+    if ('todo' in v) { if (unset(v as BusinessField)) out.push(k); }
+    else for (const [l, f] of Object.entries(v as Record<string, BusinessField>)) if (unset(f)) out.push(`${k}.${l}`);
+  }
+  return out;
+}
