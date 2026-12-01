@@ -345,8 +345,9 @@ test('import validation: bad records abort the whole run; under-3 mirror matches
 test('store cannot be enabled while business or pickup details are TODO-OWNER', () => {
   const business = load('lib/store/business.ts');
   const missing = business.missingBusinessFields();
-  // Owner supplied identity, address, email and receipt details; pickup hours and terms approval still gate opening.
-  assert.deepEqual(missing, ['pickup_hours.he', 'pickup_hours.ar', 'pickup_hours.en', 'terms_approved']);
+  // Owner supplied identity, address, email, receipt and pickup hours; only the terms approval still gates opening.
+  assert.deepEqual(missing, ['terms_approved']);
+  for (const l of ['he', 'ar', 'en']) assert.match(business.STORE_BUSINESS.pickup_hours[l].value, /09:00–12:00.*16:00–20:00/);
   assert.match(business.STORE_BUSINESS.business_number.value, /^\d{9}$/);
   assert.equal(business.storeBusinessReady(), false);
   assert.doesNotMatch(business.STORE_BUSINESS.name.value, /[\u0590-\u05ff\u0600-\u06ff]/, 'brand name is script-neutral');
