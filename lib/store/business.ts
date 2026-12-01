@@ -17,7 +17,8 @@ export const STORE_BUSINESS: StoreBusiness = {
   email: known('magickids@magickidsinstitute.com'),
   pickup: { he: known('דאהר עומר אלזידאני 9, שפרעם'), ar: known('شارع ظاهر عمر الزيداني 9، شفاعمرو'), en: known('9 Daher Omar Al-Zaydani St., Shefa-Amr') },
   // Owner decision, 1.12.2026: Monday to Saturday, two windows a day; independent of the institute's activity days.
-  pickup_hours: { he: known('09:00–12:00 ו־16:00–20:00, בימים שני עד שבת'), ar: known('09:00–12:00 و16:00–20:00، من الاثنين إلى السبت'), en: known('09:00–12:00 and 16:00–20:00, Monday to Saturday') },
+  // Hebrew/Arabic spell the ranges with words: a dash between two times flips visually inside right-to-left text.
+  pickup_hours: { he: known('09:00 עד 12:00 ו־16:00 עד 20:00, בימים שני עד שבת'), ar: known('من 09:00 إلى 12:00 ومن 16:00 إلى 20:00، من الاثنين إلى السبت'), en: known('09:00–12:00 and 16:00–20:00, Monday to Saturday') },
   // Tax invoices/receipts are issued by the institute's company from its own invoicing account, not by UPAY.
   receipt: { he: known('מופקת על ידי המכון'), ar: known('تصدر عن المعهد'), en: known('issued by the institute') },
   terms_approved: todo('אישור הבעלים לנוסח התקנון ומדיניות הביטול (גרסה/תאריך)'),
