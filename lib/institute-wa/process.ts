@@ -8,6 +8,7 @@
  *  - Each provider message id is claimed once (DB unique constraint).
  *  - Our own replies are recognised (marker, referenceId, recorded body) and never answered.
  *  - A staff message typed on the phone pauses the bot for that chat.
+ *  - The echo of a panel reply is matched to its existing row (never recorded twice, never answered).
  *  - Per-chat and global caps are enforced atomically in SQL before any send.
  */
 import type { VoiceLinkKey } from '@/lib/voice/links';
@@ -27,6 +28,10 @@ export interface Store {
   pause(chat_phone: string, until: Date, reason: 'staff_takeover' | 'manual'): Promise<void>;
   flag(chat_phone: string, reason: string): Promise<void>;
   reserve(args: { chat_phone: string; body: string; mode: 'shadow' | 'on'; type: string; chatCap: number; globalCap: number; windowMinutes: number; meta: Record<string, unknown> }): Promise<ReserveResult>;
+  /** Matches the message_create echo of a panel reply (lib/institute-wa/panel-reply.ts) to its row, only by its
+   *  'mkpanel-' referenceId and never for a row that was not handed to the provider. Records the provider id on that
+   *  row (the echo is never stored twice) and confirms it as sent. null: handle as staff typing (own row + takeover). */
+  matchPanel?(e: { chat_phone: string; provider_id: string; reference_id: string | null }): Promise<{ result: 'matched' } | { result: 'duplicate' } | null>;
 }
 export type Sender = (args: { toPhone: string; body: string; referenceId: string }) => Promise<{ ok: boolean; id?: string; error?: string }>;
 export type Model = (messages: ReturnType<typeof buildMessages>) => Promise<ModelReply | null>;
@@ -42,6 +47,10 @@ export async function processEvent(e: WaEvent, deps: { store: Store; send: Sende
 
   // Outgoing (fromMe): either the echo of our own reply or staff typing → takeover.
   if (e.fromMe) {
+    // A panel reply is already recorded (direction 'staff', meta.via 'panel') and already paused the bot.
+    const panel = store.matchPanel ? await store.matchPanel({ chat_phone: e.chatPhone, provider_id: e.providerId!, reference_id: e.referenceId }) : null;
+    if (panel?.result === 'duplicate') return { action: 'duplicate' };
+    if (panel?.result === 'matched') return { action: 'panel_echo' };
     const recent = await store.recentBot(e.chatPhone, 30);
     const kind = classifyOutgoing(e, recent);
     const claimed = await store.claim({ chat_phone: e.chatPhone, chat_id: e.chatId, name: '', direction: kind, status: kind === 'bot_echo' ? 'matched' : 'received', provider_id: e.providerId!, reference_id: null, body: e.body, type: e.type, mode: config.mode, meta: { event: e.event, reference_id: e.referenceId } });

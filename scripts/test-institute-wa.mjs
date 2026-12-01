@@ -139,7 +139,7 @@ async function setup() {
     recentBot: (c) => q("select id,reference_id,body from institute_wa_messages where chat_phone=$1 and direction='bot' and created_at>now()-interval '30 minutes'", [c]),
     async updateMessage(id, p) { await q('update institute_wa_messages set status=coalesce($2,status), send_id=coalesce($3,send_id), meta=meta||$4, body=coalesce($5,body) where id=$1', [id, p.status ?? null, p.send_id ?? null, p.meta ?? {}, p.body ?? null]); },
     history: (c, n, ex) => q("select direction,body,status from (select * from institute_wa_messages where chat_phone=$1 and id<>$3 and direction in ('inbound','bot','staff') order by created_at desc limit $2) x order by created_at", [c, n, ex]),
-    async pause(c, until, reason) { await q('update institute_wa_chats set paused_until=$2, paused_reason=$3 where chat_phone=$1', [c, until.toISOString(), reason]); },
+    async pause(c, until, reason) { await q('update institute_wa_chats set paused_until=$2, paused_reason=$3 where chat_phone=$1 and (paused_until is null or paused_until < $2)', [c, until.toISOString(), reason]); },
     async flag(c, reason) { await q('update institute_wa_chats set needs_staff=true, staff_reason=$2 where chat_phone=$1', [c, reason]); },
     async reserve(a) { return (await q('select institute_wa_reserve_reply($1,$2,$3,$4,$5,$6,$7,$8) as r', [a.chat_phone, a.body, a.mode, a.type, a.chatCap, a.globalCap, a.windowMinutes, a.meta]))[0].r; },
   };

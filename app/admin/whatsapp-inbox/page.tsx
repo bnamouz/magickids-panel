@@ -3,7 +3,9 @@ import { redirect } from 'next/navigation';
 import { getCurrentStaff } from '@/lib/admin/auth';
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { readConfig } from '@/lib/institute-wa/guards';
+import { panelReplyEnabled } from '@/lib/institute-wa/panel-reply';
 import WhatsAppInboxActions from '@/components/admin/WhatsAppInboxActions';
+import WhatsAppInboxReply from '@/components/admin/WhatsAppInboxReply';
 
 export const dynamic = 'force-dynamic';
 export const metadata = { title: 'וואטסאפ המכון — תיבת פניות | Magic Kids', robots: { index: false, follow: false } };
@@ -22,16 +24,19 @@ function reasonLabel(r: string | null) {
 const fmt = (v: string | null) => v ? new Intl.DateTimeFormat('he-IL', { timeZone: 'Asia/Jerusalem', dateStyle: 'short', timeStyle: 'short' }).format(new Date(v)) : '';
 const local = (p: string) => p.startsWith('972') ? `0${p.slice(3)}` : p;
 const clean = (s: string | null) => String(s ?? '').replace(/[\u200b\u2063]/g, '');
+const PANEL_STATUS: Record<string, string> = {
+  sending: 'בשליחה', failed: 'שליחה נכשלה: ההודעה לא נשלחה', uncertain: 'שליחה לא ודאית',
+};
 
 export default async function Page({ searchParams }: { searchParams: { chat?: string } }) {
   const staff = await getCurrentStaff();
   if (!staff) redirect('/admin/login?redirect=/admin/whatsapp-inbox');
   const db = getSupabaseAdmin();
-  const mode = readConfig().mode;
+  const { mode, takeoverHours } = readConfig();
   const chats = await db.from('institute_wa_chats').select('*').order('needs_staff', { ascending: false }).order('last_inbound_at', { ascending: false, nullsFirst: false }).limit(200);
   const selected = /^[0-9]{6,20}$/.test(searchParams.chat ?? '') ? searchParams.chat! : null;
   const chat = selected ? chats.data?.find((c) => c.chat_phone === selected) ?? null : null;
-  const messages = chat ? await db.from('institute_wa_messages').select('id,direction,body,type,mode,status,created_at,meta').eq('chat_phone', chat.chat_phone).neq('direction', 'bot_echo').order('created_at', { ascending: true }).limit(200) : null;
+  const messages = chat ? await db.from('institute_wa_messages').select('id,direction,body,type,mode,status,created_at,meta').eq('chat_phone', chat.chat_phone).neq('direction', 'bot_echo').order('created_at', { ascending: false }).order('id', { ascending: false }).limit(200) : null;
   const now = Date.now();
   const isPaused = (c: { paused_until: string | null }) => !!c.paused_until && new Date(c.paused_until).getTime() > now;
 
@@ -71,20 +76,31 @@ export default async function Page({ searchParams }: { searchParams: { chat?: st
           </header>
           {messages?.error ? <p role="alert" className="text-red-700">לא ניתן לטעון את ההודעות.</p> :
           <ol className="space-y-3">
-            {messages?.data?.map((m) => {
+            {messages?.data?.slice().reverse().map((m) => {
               const shadow = m.direction === 'bot' && m.status === 'shadow';
               const mine = m.direction !== 'inbound';
-              const label = m.direction === 'inbound' ? 'המשפחה' : m.direction === 'staff' ? 'צוות (נכתב בטלפון)' : shadow ? 'טיוטת בוט — לא נשלחה (מצב צל)' : `בוט · ${({ sent: 'נשלח', sending: 'בשליחה', failed: 'שליחה נכשלה', uncertain: 'שליחה לא ודאית' } as Record<string, string>)[m.status] ?? m.status}`;
-              const skip = (m.meta as any)?.skip as string | undefined;
-              return <li key={m.id} className={`flex ${mine ? 'justify-end' : 'justify-start'}`}>
-                <div className={`max-w-[85%] rounded-2xl border p-3 text-sm ${shadow ? 'border-dashed border-amber-500 bg-amber-50' : m.direction === 'inbound' ? 'border-slate-200 bg-white' : m.direction === 'staff' ? 'border-sky-200 bg-sky-50' : 'border-teal-200 bg-teal-50'}`}>
-                  <p className="mb-1 text-xs font-semibold text-slate-600">{label} · {fmt(m.created_at)}{m.type !== 'chat' && ` · ${m.type}`}</p>
+              const meta = m.meta as { via?: unknown; staff_name?: unknown; skip?: unknown } | null;
+              const panel = m.direction === 'staff' && meta?.via === 'panel';
+              const staffName = panel && typeof meta?.staff_name === 'string' ? clean(meta.staff_name).trim() : '';
+              const panelStatus = panel && m.status !== 'sent' ? (PANEL_STATUS[m.status] ?? 'מצב השליחה אינו ידוע') : '';
+              const label = m.direction === 'inbound' ? 'המשפחה'
+                : panel ? (m.status === 'sent' ? 'צוות · נשלח מהמערכת' : 'צוות · מענה מהמערכת')
+                : m.direction === 'staff' ? 'צוות (נכתב בטלפון)'
+                : shadow ? 'טיוטת בוט — לא נשלחה (מצב צל)'
+                : `בוט · ${({ sent: 'נשלח', sending: 'בשליחה', failed: 'שליחה נכשלה', uncertain: 'שליחה לא ודאית' } as Record<string, string>)[m.status] ?? m.status}`;
+              const skip = typeof meta?.skip === 'string' ? meta.skip : '';
+              return <li key={m.id} id={`wa-inbox-message-${m.id}`} tabIndex={panel ? -1 : undefined}
+                className={`flex scroll-m-4 rounded-2xl focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-teal-700 ${mine ? 'justify-end' : 'justify-start'}`}>
+                <div className={`min-w-0 max-w-[85%] rounded-2xl border p-3 text-sm ${panel && m.status === 'failed' ? 'border-red-300 bg-red-50' : panel && m.status === 'uncertain' ? 'border-amber-300 bg-amber-50' : shadow ? 'border-dashed border-amber-500 bg-amber-50' : m.direction === 'inbound' ? 'border-slate-200 bg-white' : m.direction === 'staff' ? 'border-sky-200 bg-sky-50' : 'border-teal-200 bg-teal-50'}`}>
+                  <p className="mb-1 break-words text-xs font-semibold text-slate-600">{label}{staffName && <> · <bdi>{staffName}</bdi></>} · {fmt(m.created_at)}{m.type !== 'chat' && ` · ${m.type}`}</p>
+                  {panelStatus && <p className={`mb-1 text-xs font-bold ${m.status === 'failed' ? 'text-red-800' : m.status === 'uncertain' ? 'text-amber-900' : 'text-slate-700'}`}>{panelStatus}</p>}
                   <p className="whitespace-pre-wrap break-words"><bdi>{clean(m.body) || `[${m.type}]`}</bdi></p>
                   {m.direction === 'inbound' && skip && <p className="mt-1 text-xs text-slate-500">ללא מענה אוטומטי: {({ paused: 'הבוט מושהה', needs_staff: 'ממתין לצוות', ai_failed: 'הבוט לא הצליח לנסח', chat_cap: 'מכסת שיחה', global_cap: 'מכסה כללית' } as Record<string, string>)[skip] ?? skip}</p>}
                 </div>
               </li>;
             })}
           </ol>}
+          {panelReplyEnabled() && <WhatsAppInboxReply key={chat.chat_phone} chatPhone={chat.chat_phone} needsStaff={!!chat.needs_staff} pauseHours={takeoverHours} />}
         </>}
       </section>
     </div>}

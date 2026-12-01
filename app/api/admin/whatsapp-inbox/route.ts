@@ -2,19 +2,31 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getCurrentStaff } from '@/lib/admin/auth';
 import { getSupabaseAdmin } from '@/lib/supabase';
+import { sendInstituteWhatsAppText } from '@/lib/whatsapp-ultramsg';
+import { readConfig } from '@/lib/institute-wa/guards';
+import { panelReplyEnabled, replySchema, sendPanelReply } from '@/lib/institute-wa/panel-reply';
+import { panelStore } from '@/lib/institute-wa/panel-store';
 
-/** Staff actions on the institute WhatsApp inbox. Never sends WhatsApp messages. */
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
+export const maxDuration = 30;
+
+/** Staff actions on the institute WhatsApp inbox. pause/resume/handled never send; 'reply' sends one staff message
+ *  to that existing chat from the institute number only (lib/institute-wa/panel-reply.ts, default off). */
 const schema = z.object({
   chat_phone: z.string().regex(/^[0-9]{6,20}$/),
   action: z.enum(['pause', 'resume', 'handled']),
   hours: z.number().int().min(1).max(24 * 30).optional(),
 }).strict();
+const headers = { 'Cache-Control': 'no-store' };
 
 export async function POST(req: NextRequest) {
   if (req.headers.get('origin') !== req.nextUrl.origin) return NextResponse.json({ error: 'forbidden' }, { status: 403 });
   const staff = await getCurrentStaff();
   if (!staff) return NextResponse.json({ error: 'forbidden' }, { status: 403 });
-  const parsed = schema.safeParse(await req.json().catch(() => null));
+  const raw = await req.json().catch(() => null);
+  if (raw && typeof raw === 'object' && (raw as { action?: unknown }).action === 'reply') return reply(raw, staff);
+  const parsed = schema.safeParse(raw);
   if (!parsed.success) return NextResponse.json({ error: 'invalid_request' }, { status: 400 });
   const { chat_phone, action, hours } = parsed.data;
   const now = new Date();
@@ -26,5 +38,21 @@ export async function POST(req: NextRequest) {
   const r = await getSupabaseAdmin().from('institute_wa_chats').update({ ...update, updated_at: now.toISOString() }).eq('chat_phone', chat_phone).select('chat_phone').maybeSingle();
   if (r.error) return NextResponse.json({ error: 'unavailable' }, { status: 503 });
   if (!r.data) return NextResponse.json({ error: 'not_found' }, { status: 404 });
-  return NextResponse.json({ ok: true }, { headers: { 'Cache-Control': 'no-store' } });
+  return NextResponse.json({ ok: true }, { headers });
+}
+
+async function reply(raw: unknown, staff: { id: string; full_name?: string | null }) {
+  const parsed = replySchema.safeParse(raw);
+  if (!parsed.success) return NextResponse.json({ error: 'invalid_request' }, { status: 400, headers });
+  if (!panelReplyEnabled()) return NextResponse.json({ error: 'unavailable' }, { status: 503, headers });
+  try {
+    const r = await sendPanelReply(parsed.data, staff, {
+      store: panelStore(getSupabaseAdmin()), config: readConfig(),
+      send: ({ toPhone, body, referenceId }) => sendInstituteWhatsAppText({ toPhone, body, referenceId }),
+    });
+    return NextResponse.json(r.body, { status: r.http, headers });
+  } catch {
+    // Any database error before the send: nothing was sent.
+    return NextResponse.json({ error: 'unavailable' }, { status: 503, headers });
+  }
 }

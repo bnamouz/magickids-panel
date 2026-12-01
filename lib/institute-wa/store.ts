@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Store, ChatRow } from './process';
+import { PANEL_REF_PREFIX, providerAttempted } from './panel-reply';
 
 /** Supabase (service role) implementation of the bot store. */
 export function supabaseStore(db: SupabaseClient): Store {
@@ -51,11 +52,17 @@ export function supabaseStore(db: SupabaseClient): Store {
       const r = await db.from('institute_wa_messages').select('direction,body,status').eq('chat_phone', chat_phone)
         .in('direction', ['inbound', 'bot', 'staff']).neq('id', excludeId).order('created_at', { ascending: false }).limit(limit);
       if (r.error) throw new Error('history_failed');
-      return (r.data ?? []).filter((m) => m.direction !== 'bot' || ['sent', 'shadow', 'sending', 'uncertain'].includes(m.status)).reverse();
+      return (r.data ?? []).filter((m) => m.direction === 'inbound' || ['sent', 'shadow', 'sending', 'uncertain'].includes(m.status) || (m.direction === 'staff' && m.status === 'received')).reverse();
     },
     async pause(chat_phone, until, reason) {
-      const r = await db.from('institute_wa_chats').update({ paused_until: until.toISOString(), paused_reason: reason, last_outbound_at: new Date().toISOString(), updated_at: new Date().toISOString() }).eq('chat_phone', chat_phone);
+      // Never shortens a pause: set ours only where there is none or it ends earlier (e.g. a 7-day manual pause is kept).
+      const at = new Date().toISOString();
+      const iso = until.toISOString();
+      const r = await db.from('institute_wa_chats').update({ paused_until: iso, paused_reason: reason, updated_at: at })
+        .eq('chat_phone', chat_phone).or(`paused_until.is.null,paused_until.lt.${iso}`);
       if (r.error) throw new Error('pause_failed');
+      const o = await db.from('institute_wa_chats').update({ last_outbound_at: at, updated_at: at }).eq('chat_phone', chat_phone);
+      if (o.error) throw new Error('pause_failed');
     },
     async flag(chat_phone, reason) {
       const r = await db.from('institute_wa_chats').update({ needs_staff: true, staff_reason: reason.slice(0, 200), staff_flagged_at: new Date().toISOString(), handled_at: null, updated_at: new Date().toISOString() }).eq('chat_phone', chat_phone);
@@ -65,6 +72,24 @@ export function supabaseStore(db: SupabaseClient): Store {
       const r = await db.rpc('institute_wa_reserve_reply', { p_chat: a.chat_phone, p_body: a.body, p_mode: a.mode, p_type: a.type, p_chat_cap: a.chatCap, p_global_cap: a.globalCap, p_window_minutes: a.windowMinutes, p_meta: a.meta });
       if (r.error || !r.data) return { result: 'reserve_failed' };
       return r.data as { result: string; id?: string; reference_id?: string };
+    },
+    async matchPanel(e) {
+      // Only our own 'mkpanel-' reference (unique per panel send) identifies a panel echo. No body matching.
+      if (!e.reference_id?.startsWith(PANEL_REF_PREFIX)) return null;
+      type Row = { id: string; provider_id: string | null; status: string; meta: Record<string, unknown> | null };
+      const r = await db.from('institute_wa_messages').select('id,provider_id,status,meta').eq('reference_id', e.reference_id)
+        .eq('chat_phone', e.chat_phone).eq('direction', 'staff').maybeSingle();
+      if (r.error) throw new Error('panel_match_failed');
+      const row = (r.data as Row | null) ?? undefined;
+      // Redelivery of the same echo. A different provider id under our reference is not trusted as this send.
+      if (row?.provider_id) return row.provider_id === e.provider_id ? { result: 'duplicate' } : null;
+      // A row that never reached the provider has no legitimate echo: the event takes the normal staff path.
+      if (!row || !providerAttempted(row)) return null;
+      const up = await db.from('institute_wa_messages').update({ provider_id: e.provider_id, status: 'sent', meta: { ...(row.meta ?? {}), echo_confirmed: true } })
+        .eq('id', row.id).is('provider_id', null).select('id');
+      if (up.error) { if (up.error.code === '23505') return { result: 'duplicate' }; throw new Error('panel_match_failed'); }
+      // Lost a race with another echo for this row: the normal path dedupes by provider id or records it as staff.
+      return up.data?.length ? { result: 'matched' } : null;
     },
   };
 }

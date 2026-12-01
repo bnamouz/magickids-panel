@@ -72,6 +72,7 @@ This bot is built so that cannot happen:
 | `INSTITUTE_WA_GLOBAL_CAP` | no | Default 60 per hour. |
 | `INSTITUTE_WA_TAKEOVER_HOURS` | no | Default 12. |
 | `INSTITUTE_WA_MODEL` | no | Default `gpt-4o-mini`. |
+| `INSTITUTE_WA_PANEL_REPLY_ENABLED` | no | `1` enables staff replies from the inbox. Default off (503). |
 
 ## Database
 
@@ -109,8 +110,39 @@ needed for echo recognition and human takeover). Leave `message_ack` and
   from the phone (12h takeover).
 - Removing `INSTITUTE_WA_WEBHOOK_SECRET` makes every webhook call return 401.
 
+## Staff replies from the panel
+
+`POST /api/admin/whatsapp-inbox` with `action: 'reply'` (`lib/institute-wa/panel-reply.ts`) sends one message to an
+existing 1:1 chat (`@c.us`, not internal/ignored numbers) from the institute sender only
+(`sendInstituteWhatsAppText`, identity verified). No schema change:
+
+- **Idempotency:** the row (`direction 'staff'`, `status 'sending'`, `meta.via 'panel'`, staff id/name, client_id) is
+  inserted before the send with `reference_id = 'mkpanel-' + client_id` (unique column). The same client_id never sends
+  again (`state: 'duplicate'`).
+- **Echo (reference only):** the same value is the UltraMsg `referenceId` (UltraMsg echoes it on `fromMe` events). A
+  `fromMe` event is a panel echo only if its referenceId starts with `mkpanel-` and matches a staff row of the same chat
+  that was handed to the provider (`meta.provider_called` is `false` for pre-send failures: `audit_failed`,
+  `pause_failed`, sender pre-flight errors). The echo stores the provider id on that row and confirms it as `sent`
+  (`meta.echo_confirmed: true`); a repeat with the identical provider id is a duplicate. A different provider id with
+  the same reference, an event with no referenceId (even with identical text) or any other reference is never a panel
+  echo: it goes through the normal outgoing classification (bot echo by `mkbot-` reference / marker heuristics,
+  otherwise its own staff row plus takeover). No panel body matching. The staff takeover pause never shortens a longer
+  existing pause (e.g. a 7-day manual pause is kept).
+- **Takeover:** before sending, the pause (`INSTITUTE_WA_TAKEOVER_HOURS`) is always acquired by a conditional update on
+  the live row (only where `paused_until` is null or earlier than ours); a longer pause is never shortened. If no row is
+  updated the live row is re-read and accepted only if it is paused at least as long; otherwise up to 3 attempts, then
+  `503` before any send. A failed send keeps the takeover pause (no automatic restore; staff resume the bot manually).
+- **Handled:** `mark_handled` applies only to a confirmed send, and only if no family message or new staff flag arrived
+  since the chat was read (`handled: false` otherwise). A timeout is `uncertain`, never retried.
+- **Limits (best effort, not atomic):** 20 per chat and 120 per staff member per hour, counted from the rows before
+  the insert; concurrent requests can exceed them slightly.
+- **Audit:** `institute_wa_staff_reply` before the send (no audit, no send) and after it with the final state; metadata
+  has length, last 4 digits, state and client_id only.
+
 ## Tests
 
 `npm run test:institute-wa` — guards, dedupe, modes, caps, takeover, echo
 recognition, JSON validation and message composition, against the real
 migration in PGlite. No network calls and no WhatsApp messages.
+`npm run test:institute-wa-panel` — panel replies: validation, chat checks, idempotency, timeout/failure, rate limits
+and webhook echo dedupe, using the real adapters over a minimal PostgREST-like builder on PGlite.
