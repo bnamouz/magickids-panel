@@ -45,6 +45,10 @@ export type OrderView = {
   number: string; status: OrderStatus; payment: OrderPayment; items: OrderItemView[];
   total_agorot: number; created_at: string; paid_at: string | null; pickup: typeof PICKUP;
   business: StoreBusiness; terms_url: string; cancel_url: string;
+  /** Server decision: a new order may be offered only when this attempt is known not to have charged
+   *  (payment failed, or expired and a lookup after expiry found no transaction / a decline). Never for
+   *  pending, unknown or review. */
+  can_start_again: boolean;
 };
 
 export function formatPrice(agorot: number, lang: StoreLang = 'he') {

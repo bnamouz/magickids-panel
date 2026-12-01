@@ -390,15 +390,88 @@ test('UPAY return sends a store order to the cookie-based page only when the coo
   assert.match(cancel, /storeServiceOpen\(\)/); assert.doesNotMatch(cancel, /storeEnabled/);
 });
 
-test('confirmation retries rotate and are capped; sensitive store pages are untracked and no-store', async () => {
-  const src = readFileSync('lib/store/reconcile.ts', 'utf8');
-  assert.match(src, /\.lt\('notify_attempts', 5\)\.order\('notify_last_at', \{ ascending: true, nullsFirst: true \}\)/);
-  assert.match(src, /\.in\('status', \['paid', 'ready'\]\)/);
+test('confirmation attempts are capped in the DB; sensitive store pages are untracked and no-store', async () => {
   const p = await product();
   const r = await checkout([{ productId: p.id, qty: 1 }], 4990);
   await assert.rejects(query('update store_orders set notify_attempts=6 where id=$1', [r.id]), /check constraint/);
+  await assert.rejects(query(`update store_orders set notify_skipped='other' where id=$1`, [r.id]), /check constraint/);
   const cfg = readFileSync('next.config.mjs', 'utf8');
   for (const s of ['/store/cart', '/store/checkout', '/store/order', '/store/cancel']) assert.ok(cfg.includes(`'${s}'`), s);
   assert.match(readFileSync('app/api/track/route.ts', 'utf8'), /store\\\/\(\?:cart\|checkout\|order\|cancel\)/);
-  assert.match(readFileSync('app/api/admin/store/products/image/route.ts', 'utf8'), /if \(size > cap\)/);
+  const img = readFileSync('app/api/admin/store/products/image/route.ts', 'utf8');
+  assert.match(img, /if \(size > cap\)/);
+  assert.match(img, /if \(audit\.error\) \{\s+\/\/ Compensate[^\n]*\n\s+const removed = await removeProductImage\(r\.path\)/);
+  const adm = readFileSync('lib/store/admin.ts', 'utf8');
+  assert.ok(adm.indexOf("action: 'store_order_rechecked'") < adm.indexOf('verifyPayment(pay', adm.indexOf('export async function adminRecheck')), 'recheck audit is written before any effect');
+});
+
+test('start-again is offered only when this attempt is known not to have charged', () => {
+  const orders = load('lib/store/orders.ts', { '@/lib/supabase': { getSupabaseAdmin: () => null }, './business': {}, './session': {}, './shared': shared });
+  const now = Date.parse('2026-12-02T12:00:00Z'), expired = '2026-12-02T10:00:00Z', open = '2026-12-02T20:00:00Z';
+  const o = (x = {}) => ({ status: 'awaiting_payment', expires_at: expired, review_reason: null, paid_at: null, ...x });
+  const p = (x = {}) => ({ status: 'created', raw_lookup: null, last_verify_at: null, ...x });
+  const after = '2026-12-02T11:00:00Z', before = '2026-12-02T09:00:00Z';
+  assert.equal(orders.canStartAgain(o({ expires_at: open }), p({ status: 'failed' }), now), true);
+  assert.equal(orders.canStartAgain(o(), p(), now), false, 'expired + pending (never looked up) is not terminal');
+  assert.equal(orders.canStartAgain(o(), p({ last_verify_at: before, raw_lookup: { decision: { reason: 'no_transaction' } } }), now), false, 'lookup before expiry');
+  assert.equal(orders.canStartAgain(o(), p({ last_verify_at: after, raw_lookup: { decision: { reason: 'no_transaction' } } }), now), true);
+  assert.equal(orders.canStartAgain(o(), p({ last_verify_at: after, raw_lookup: { decision: { reason: 'lookup_error' } } }), now), false, 'unknown outcome');
+  assert.equal(orders.canStartAgain(o({ expires_at: open }), p({ last_verify_at: after, raw_lookup: { decision: { reason: 'no_transaction' } } }), now), false, 'not expired yet');
+  assert.equal(orders.canStartAgain(o({ review_reason: 'late' }), p({ status: 'failed' }), now), false);
+  assert.equal(orders.canStartAgain(o(), p({ status: 'mismatch' }), now), false);
+  assert.equal(orders.canStartAgain(o(), p({ status: 'paid' }), now), false);
+  assert.equal(orders.canStartAgain(o({ status: 'cancelled' }), p({ status: 'failed' }), now), false);
+  assert.equal(orders.canStartAgain(o(), null, now), false);
+});
+
+// Minimal in-memory stand-in for the supabase-js calls used by retryConfirmations.
+function fakeDb(tables) {
+  return { from(name) {
+    const rows = tables[name];
+    let mode = 'select', patch = null, filters = [], sorts = [], lim = Infinity;
+    const q = {
+      select() { return q; }, limit(n) { lim = n; return q; },
+      not(c, op, v) { filters.push(r => r[c] !== null); return q; },
+      is(c, v) { filters.push(r => r[c] === v); return q; },
+      eq(c, v) { filters.push(r => r[c] === v); return q; },
+      order(c, o = {}) { sorts.push([c, o]); return q; },
+      update(p) { mode = 'update'; patch = p; return q; },
+      insert(r) { rows.push(r); return Promise.resolve({ error: null }); },
+      then(res, rej) {
+        let hit = rows.filter(r => filters.every(f => f(r)));
+        if (mode === 'update') { hit.forEach(r => Object.assign(r, patch)); return Promise.resolve({ data: hit.map(r => ({ id: r.id })), error: null }).then(res, rej); }
+        hit = [...hit].sort((a, b) => { for (const [c, o] of sorts) { const x = a[c], y = b[c]; if (x === y) continue;
+          if (x === null) return o.nullsFirst ? -1 : 1; if (y === null) return o.nullsFirst ? 1 : -1; return x < y ? -1 : 1; } return 0; });
+        return Promise.resolve({ data: hit.slice(0, lim), error: null }).then(res, rej);
+      },
+    };
+    return q;
+  } };
+}
+
+test('confirmation retries: fair rotation with backoff, cap, ready still served, terminal statuses closed with audit', async () => {
+  const t0 = Date.parse('2026-12-02T12:00:00Z');
+  const mk = (i, x = {}) => ({ id: `o${i}`, status: 'paid', paid_at: new Date(t0 - 3600_000 + i).toISOString(), notified_at: null, notify_skipped: null,
+    notify_attempts: 0, notify_last_at: null, ...x });
+  const tables = { store_orders: [1, 2, 3, 4, 5, 6].map(i => mk(i)), audit_log: [] };
+  tables.store_orders.push(mk(7, { status: 'ready' }), mk(8, { status: 'cancelled' }), mk(9, { paid_at: new Date(t0 - 3 * 86400_000).toISOString() }));
+  const db = fakeDb(tables);
+  const rec = load('lib/store/reconcile.ts', { '@/lib/supabase': { getSupabaseAdmin: () => db }, '@/lib/payments/upay': {}, '@/lib/payments/upay-service': {},
+    './settle': {}, './notify': {}, './flags': {} });
+  const tried = [];
+  const failing = async (id) => { tried.push(id); return 'failed'; };
+  const run = (ms) => rec.retryConfirmations({ errors: 0 }, new Date(t0 + ms), failing);
+  await run(0);
+  assert.deepEqual(tried.splice(0), ['o1', 'o2', 'o3', 'o4', 'o5'], 'five per run, oldest first');
+  const by = id => tables.store_orders.find(o => o.id === id);
+  assert.deepEqual([by('o8').notify_skipped, by('o9').notify_skipped], ['status', 'window']);
+  assert.deepEqual(tables.audit_log.map(a => [a.entity_id, a.action, a.metadata.reason]).sort(),
+    [['o8', 'store_paid_confirmation_skipped', 'status'], ['o9', 'store_paid_confirmation_skipped', 'window']]);
+  await run(60_000);
+  assert.deepEqual(tried.splice(0), ['o6', 'o7'], 'never-tried rows go first; the failing five are in backoff; ready is served');
+  for (let k = 1; k <= 6; k++) await run(k * 24 * 3600_000 / 24);
+  assert.ok(tables.store_orders.filter(o => o.id <= 'o7' && o.id !== 'o8').every(o => o.notify_attempts <= 5));
+  await run(30 * 3600_000);
+  assert.ok(['o1', 'o2', 'o3', 'o4', 'o5', 'o6', 'o7'].every(id => by(id).notify_skipped), 'every row ends sent or explicitly skipped');
+  const before = tried.length; await run(40 * 3600_000); assert.equal(tried.length, before, 'closed rows are not retried');
 });

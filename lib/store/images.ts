@@ -39,3 +39,10 @@ export async function uploadProductImage(bytes: Uint8Array, name: string) {
   if (r.error) throw Error('storage_unavailable');
   return { path, url: imageUrl(path) };
 }
+
+/** Compensation for an upload whose audit row could not be written. Best effort; reports whether it was removed. */
+export async function removeProductImage(path: string) {
+  if (!IMAGE_PATH_RE.test(path)) return false;
+  const r = await getSupabaseAdmin().storage.from(STORE_BUCKET).remove([path]).catch(() => ({ error: true }));
+  return !r.error;
+}

@@ -73,21 +73,47 @@ async function batch(outcome: { checked: number; errors: number; redacted: numbe
       } catch { outcome.errors++; }
     }),
   ]);
-  // Paid orders whose confirmation was lost (definite failure only) get one more try per run.
-  if (storeWhatsAppEnabled()) {
-    // Rotation: least recently attempted first; each attempt is recorded before sending, at most 5 per order,
-    // so a few permanently failing orders cannot starve the rest. Ready orders (staff moved on) still get it.
-    const pending = await db().from('store_orders').select('id,notify_attempts').in('status', ['paid', 'ready']).is('notified_at', null)
-      .gt('paid_at', back(2 * DAY)).lt('notify_attempts', 5).order('notify_last_at', { ascending: true, nullsFirst: true }).order('paid_at').limit(5);
-    if (pending.error) outcome.errors++;
-    for (const o of (pending.data ?? []) as { id: string; notify_attempts: number }[]) {
-      const claim = await db().from('store_orders').update({ notify_attempts: o.notify_attempts + 1, notify_last_at: now.toISOString() })
-        .eq('id', o.id).eq('notify_attempts', o.notify_attempts).is('notified_at', null).select('id');
-      if (claim.error) { outcome.errors++; continue; }
-      if (!claim.data?.length) continue;
-      await notifyStorePaid(o.id).catch(() => { outcome.errors++; });
-    }
-  }
+  if (storeWhatsAppEnabled()) await retryConfirmations(outcome, now);
   const redacted = await db().rpc('store_redact_orders', { p_checked: safeToRedact, p_verified_after: at });
   if (redacted.error) outcome.errors++; else outcome.redacted = Number(redacted.data ?? 0);
+}
+
+const NOTIFY_MAX = 5, NOTIFY_BACKOFF_MS = 15 * 60_000;
+/**
+ * Paid confirmations that were not sent (definite failure only; 'unknown'/'sending' set notified_at and are never
+ * resent). The queue is keyed on paid_at, not on the current status: a paid order that staff already moved to
+ * 'ready' still gets it. Fair rotation: least recently attempted first, backoff 15 min x attempts, each attempt
+ * claimed (compare-and-set) before sending, at most 5. Orders that will never get it are closed explicitly
+ * (notify_skipped + audit), so nothing is dropped silently.
+ */
+export async function retryConfirmations(outcome: { errors: number }, now: Date, send = notifyStorePaid) {
+  const iso = now.toISOString(), cutoff = new Date(now.getTime() - 2 * DAY).toISOString();
+  const open = await db().from('store_orders').select('id,status,paid_at,notify_attempts,notify_last_at')
+    .not('paid_at', 'is', null).is('notified_at', null).is('notify_skipped', null)
+    .order('notify_last_at', { ascending: true, nullsFirst: true }).order('paid_at').limit(50);
+  if (open.error) { outcome.errors++; return; }
+  type Row = { id: string; status: string; paid_at: string; notify_attempts: number; notify_last_at: string | null };
+  let sent = 0;
+  for (const o of (open.data ?? []) as Row[]) {
+    const skip = o.notify_attempts >= NOTIFY_MAX ? 'attempts' : !['paid', 'ready'].includes(o.status) ? 'status'
+      : o.paid_at < cutoff ? 'window' : null;
+    if (skip) {
+      const closed = await db().from('store_orders').update({ notify_skipped: skip }).eq('id', o.id).is('notify_skipped', null).is('notified_at', null).select('id');
+      if (closed.error) { outcome.errors++; continue; }
+      if (closed.data?.length) {
+        const a = await db().from('audit_log').insert({ actor_id: null, actor_type: 'system', action: 'store_paid_confirmation_skipped',
+          entity_type: 'store_order', entity_id: o.id, metadata: { reason: skip, attempts: o.notify_attempts, status: o.status } });
+        if (a.error) outcome.errors++;
+      }
+      continue;
+    }
+    if (sent >= 5) continue;
+    if (o.notify_last_at && Date.parse(o.notify_last_at) > now.getTime() - NOTIFY_BACKOFF_MS * o.notify_attempts) continue;
+    const claim = await db().from('store_orders').update({ notify_attempts: o.notify_attempts + 1, notify_last_at: iso })
+      .eq('id', o.id).eq('notify_attempts', o.notify_attempts).is('notified_at', null).select('id');
+    if (claim.error) { outcome.errors++; continue; }
+    if (!claim.data?.length) continue;
+    sent++;
+    await send(o.id).catch(() => { outcome.errors++; });
+  }
 }

@@ -84,9 +84,14 @@ export async function adminOrderDetail(id: string) {
     cancelRequests: (reqs.data ?? []).map(cancelView),
   };
 }
+/** The audit row is written first ("recheck requested by"): if it fails nothing else happens. The recheck itself is
+ *  the same idempotent verify+settle the IPN/cron already run (provider-driven, no staff-chosen outcome), so a
+ *  later failure leaves a recorded request and an unchanged or correctly settled order. */
 export async function adminRecheck(id: string, actor: string) {
   const o = await orderById(id);
   if (!o) return null;
+  const audit = await db().from('audit_log').insert({ actor_id: actor, actor_type: 'user', action: 'store_order_rechecked', entity_type: 'store_order', entity_id: id, metadata: {} });
+  if (audit.error) throw Error('db_write');
   let pay = await orderPayment(o);
   if (pay) {
     if (pay.status === 'paid') await auditPaidStore(pay);
@@ -97,8 +102,6 @@ export async function adminRecheck(id: string, actor: string) {
     }
     await settleStore(pay);
   }
-  const audit = await db().from('audit_log').insert({ actor_id: actor, actor_type: 'user', action: 'store_order_rechecked', entity_type: 'store_order', entity_id: id, metadata: {} });
-  if (audit.error) throw Error('db_write');
   return adminOrderDetail(id);
 }
 export async function adminSetStatus(id: string, actor: string, status: 'ready' | 'collected' | 'cancelled') {

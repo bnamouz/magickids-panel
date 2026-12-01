@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { adminReply, storeAdmin } from '@/lib/store/admin-http';
-import { MAX_IMAGE_BYTES, uploadProductImage } from '@/lib/store/images';
+import { MAX_IMAGE_BYTES, removeProductImage, uploadProductImage } from '@/lib/store/images';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -40,7 +40,11 @@ export async function POST(req: NextRequest) {
     const audit = await getSupabaseAdmin().from('audit_log').insert({ actor_id: a.actor, actor_type: 'user', action: 'store_product_image_uploaded',
       entity_type: 'store_product', entity_id: productId, metadata: { path: r.path } });
     // Fail closed: without the audit row the path is not returned, so it cannot be attached to a product.
-    if (audit.error) throw Error('audit_failed');
+    if (audit.error) {
+      // Compensate: remove the unaudited object so no orphan stays behind (best effort; reported if it fails).
+      const removed = await removeProductImage(r.path);
+      return adminReply({ error: 'unavailable', ...(removed ? {} : { orphan: r.path }) }, 503);
+    }
     return adminReply(r);
   } catch (e) {
     const m = (e as Error).message;

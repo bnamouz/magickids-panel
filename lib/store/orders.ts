@@ -26,6 +26,16 @@ export function viewPayment(o: Pick<OrderRow, 'status' | 'paid_at' | 'review_rea
   if (pay?.status === 'failed') return 'failed';
   return pay ? 'pending' : null;
 }
+/** See OrderView.can_start_again. An expired order without a fresh no-charge lookup is NOT terminal: a late
+ *  capture is still possible and would be settled as review 'late' (manual refund). */
+export function canStartAgain(o: Pick<OrderRow, 'status' | 'expires_at' | 'review_reason' | 'paid_at'>,
+  pay: Pick<UpayPaymentRow, 'status' | 'raw_lookup' | 'last_verify_at'> | null, now = Date.now()) {
+  if (o.status !== 'awaiting_payment' || o.review_reason || o.paid_at || !pay) return false;
+  if (pay.status === 'failed') return true;
+  if (pay.status !== 'created' || Date.parse(o.expires_at) > now) return false;
+  const reason = (pay.raw_lookup as { decision?: { reason?: string } } | null)?.decision?.reason;
+  return !!pay.last_verify_at && Date.parse(pay.last_verify_at) > Date.parse(o.expires_at) && (reason === 'no_transaction' || reason === 'declined');
+}
 export async function orderItems(id: string): Promise<ItemRow[]> {
   const { data, error } = await db().from('store_order_items').select('product_id,name_he,brand,model,manufacturer,country_of_origin,warranty_he,age_months,under3_warning,small_parts_warning,qty,unit_agorot,line_agorot').eq('order_id', id).order('name_he');
   if (error) throw Error('db_read');
@@ -58,5 +68,6 @@ export async function publicOrderView(o: OrderRow): Promise<OrderView> {
       age_months: i.age_months, under3_warning: i.under3_warning, small_parts_warning: i.small_parts_warning })),
     total_agorot: o.total_agorot, created_at: o.created_at, paid_at: o.paid_at, pickup: PICKUP,
     business: STORE_BUSINESS, terms_url: STORE_TERMS_URL, cancel_url: STORE_CANCEL_URL,
+    can_start_again: canStartAgain(o, pay),
   };
 }
