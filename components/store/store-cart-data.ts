@@ -30,9 +30,10 @@ export function readCart(): CartLine[] | null {
 
 export function writeCart(cart: CartLine[]) {
   try {
-    if (cart.length) localStorage.setItem(CART_KEY, JSON.stringify(validCart(cart)));
+    const raw = cart.length ? JSON.stringify(validCart(cart)) : null;
+    if (raw !== null) localStorage.setItem(CART_KEY, raw);
     else localStorage.removeItem(CART_KEY);
-    return true;
+    return localStorage.getItem(CART_KEY) === raw;
   } catch { return false; }
 }
 
@@ -58,29 +59,51 @@ export async function readCartProducts(lang: StoreLang, lines: CartLine[], signa
 
 const ATTEMPT_KEY = 'mks-checkout-attempt-v1';
 export const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
-export type StoreAttempt = { key: string; number?: string; bookmark?: string };
+export type StoreAttempt = { key: string; number?: string };
 
 export function validatedBookmark(path: unknown) {
   if (typeof path !== 'string' || !/^\/store\/order\?lang=(he|ar|en)#[A-Za-z0-9_-]{43}$/.test(path)) return undefined;
   return path;
 }
 
-export function readStoreAttempt(): StoreAttempt | 'blocked' | null {
+function readStoredAttempt(): (StoreAttempt & { bookmark?: string }) | 'blocked' | null {
   try {
     const raw = sessionStorage.getItem(ATTEMPT_KEY);
-    if (!raw) return null;
+    if (raw === null) return null;
     const data = JSON.parse(raw);
-    if (!UUID.test(data?.key)) return 'blocked';
-    return { key: data.key, number: /^MKS-\d{6}$/.test(data.number) ? data.number : undefined, bookmark: validatedBookmark(data.bookmark) };
+    if (typeof data?.key !== 'string' || !UUID.test(data.key)) return 'blocked';
+    return { key: data.key, number: typeof data.number === 'string' && /^MKS-\d{6}$/.test(data.number) ? data.number : undefined,
+      bookmark: validatedBookmark(data.bookmark) };
   } catch { return 'blocked'; }
 }
 
-export function saveStoreAttempt(attempt: StoreAttempt) {
-  try { sessionStorage.setItem(ATTEMPT_KEY, JSON.stringify(attempt)); return true; } catch { return false; }
+export function readStoreAttempt(): StoreAttempt | 'blocked' | null {
+  const attempt = readStoredAttempt();
+  return attempt && attempt !== 'blocked' ? { key: attempt.key, number: attempt.number } : attempt;
+}
+
+export function saveStoreAttempt(attempt: StoreAttempt, bookmark?: string) {
+  try {
+    if (bookmark !== undefined && (!attempt.number || !validatedBookmark(bookmark))) return false;
+    const raw = JSON.stringify({ key: attempt.key, number: attempt.number, bookmark });
+    sessionStorage.setItem(ATTEMPT_KEY, raw);
+    return sessionStorage.getItem(ATTEMPT_KEY) === raw;
+  } catch { return false; }
+}
+
+/** Read only after an authenticated status response for this order. Remove the secret before returning it. */
+export function takeStoreBookmark(attempt: Required<StoreAttempt>): string | 'blocked' | null {
+  const stored = readStoredAttempt();
+  if (!stored || stored === 'blocked' || stored.key !== attempt.key || stored.number !== attempt.number) return 'blocked';
+  if (!stored.bookmark) return null;
+  return saveStoreAttempt(attempt) ? stored.bookmark : 'blocked';
 }
 
 export function clearStoreAttempt(key: string) {
   const attempt = readStoreAttempt();
   if (!attempt || attempt === 'blocked' || attempt.key !== key) return false;
-  try { sessionStorage.removeItem(ATTEMPT_KEY); return true; } catch { return false; }
+  try {
+    sessionStorage.removeItem(ATTEMPT_KEY);
+    return sessionStorage.getItem(ATTEMPT_KEY) === null;
+  } catch { return false; }
 }

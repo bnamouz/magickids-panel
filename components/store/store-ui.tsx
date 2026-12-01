@@ -52,22 +52,25 @@ export function StoreIcon({ name, className }: { name: 'cart' | 'pin' | 'box' | 
   </svg>;
 }
 
-export function StoreShell({ lang, page, children, narrow, demo }: { lang: StoreLang; page: string; children: ReactNode; narrow?: boolean; demo?: boolean }) {
+export function StoreShell({ lang, page, children, narrow, demo, salesOpen = true, otherSession = false }: {
+  lang: StoreLang; page: string; children: ReactNode; narrow?: boolean; demo?: boolean; salesOpen?: boolean; otherSession?: boolean;
+}) {
   const t = storeCopy[lang];
+  const brand = <>
+    {/* eslint-disable-next-line @next/next/no-img-element */}
+    <img src={logo.src} alt="" width={36} height={36} />
+    <span><bdi dir="ltr">MKS<span aria-hidden="true">✦</span> MAGIC KIDS STORE</bdi><small>{t.institute}</small></span>
+  </>;
   return <div className="mks min-h-screen" lang={lang} dir={lang === 'en' ? 'ltr' : 'rtl'}>
     <a className="mks-skip sr-only focus:not-sr-only" href="#mks-content">{t.skip}</a>
     <header className="mks-header">
       <div className="mks-topline">{storeBrandCopy[lang].stripe}</div>
       <div className="mks-wrap mks-header-inner">
-        <a className="mks-brand" href={storeHref('/store', lang)}>
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={logo.src} alt="" width={36} height={36} />
-          <span><bdi dir="ltr">MKS<span aria-hidden="true">✦</span> MAGIC KIDS STORE</bdi><small>{t.institute}</small></span>
-        </a>
+        {salesOpen ? <a className="mks-brand" href={storeHref('/store', lang)}>{brand}</a> : <div className="mks-brand">{brand}</div>}
         <nav aria-label={t.language} className="mks-lang">
-          {storeLanguages.map(l => <a key={l.code} href={storeHref(page, l.code)} hrefLang={l.code} lang={l.code} dir={l.code === 'en' ? 'ltr' : 'rtl'} aria-current={l.code === lang ? 'true' : undefined}>{l.label}</a>)}
+          {storeLanguages.map(l => <a key={l.code} href={`${storeHref(page, l.code)}${otherSession ? '&session=other' : ''}`} hrefLang={l.code} lang={l.code} dir={l.code === 'en' ? 'ltr' : 'rtl'} aria-current={l.code === lang ? 'true' : undefined}>{l.label}</a>)}
         </nav>
-        <a className="mks-cart-link" href={storeHref('/store/cart', lang)} aria-current={page === '/store/cart' ? 'page' : undefined}><StoreIcon name="cart" />{t.cart}</a>
+        {salesOpen && <a className="mks-cart-link" href={storeHref('/store/cart', lang)} aria-current={page === '/store/cart' ? 'page' : undefined}><StoreIcon name="cart" />{t.cart}</a>}
       </div>
     </header>
     <main className={`mks-wrap mks-content${narrow ? ' mks-narrow' : ''}`} id="mks-content" tabIndex={-1}>

@@ -1,3 +1,5 @@
+import { notFound } from 'next/navigation';
+import { storeEnabled, storeServiceOpen } from '@/lib/store/flags';
 import { storeLang, type StoreLang } from '@/lib/store/shared';
 import { missingBusinessFields } from '@/lib/store/business';
 import { storeCopy, storeDetailsCopy } from '@/components/store/store-copy';
@@ -13,8 +15,9 @@ function TermsLine({ text, lang }: { text: string; lang: StoreLang }) {
 }
 
 export default function TermsPage({ searchParams }: { searchParams: { lang?: string } }) {
+  if (!storeServiceOpen()) notFound();
   const lang = storeLang(searchParams.lang), t = storeCopy[lang], terms = storeTerms[lang];
-  return <StoreShell lang={lang} page="/store/terms" narrow>
+  return <StoreShell lang={lang} page="/store/terms" narrow salesOpen={storeEnabled()}>
     <article className="mks-card mks-panel mks-legal">
       <h1>{terms.title}</h1>
       {missingBusinessFields().length > 0 && <p className="mks-notice mks-caution">{storeDetailsCopy[lang].termsDraft}</p>}

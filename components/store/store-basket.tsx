@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { LIMITS, ORDER_NUMBER_RE, type PublicProduct, type StoreLang } from '@/lib/store/shared';
+import { STORE_BUSINESS } from '@/lib/store/business';
 import { submitHostedCheckout } from '@/components/payments/hosted-checkout';
 import { storeCopy, storeDetailsCopy } from './store-copy';
 import { Pickup, Price, Steps, StoreBusinessText, StorePhoto, storeHref } from './store-ui';
@@ -131,6 +132,7 @@ function existingAttempt() {
 export function StoreCheckout({ lang }: { lang: StoreLang }) {
   const t = storeCopy[lang], copy = storeDetailsCopy[lang], basket = useBasket(lang);
   const [attempt, setAttempt] = useState<StoreAttempt | 'blocked' | null | undefined>(undefined);
+  const [storageError, setStorageError] = useState(false);
   const [problem, setProblem] = useState<'invalid' | 'busy' | 'priceChanged' | 'checkoutUnknown' | 'limit' | 'submitError' | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const submitLock = useRef(false);
@@ -149,7 +151,8 @@ export function StoreCheckout({ lang }: { lang: StoreLang }) {
   }, []);
   useEffect(() => { if (problem) notice.current?.focus(); }, [problem]);
   const ready = !basket.storageError && !basket.loading && !basket.failed && !!basket.lines.length && !basket.soldOut && !basket.limit;
-  const orderLink = typeof attempt === 'object' && attempt?.bookmark ? attempt.bookmark.replace(/\?lang=(he|ar|en)#/, `?lang=${lang}#`) : storeHref('/store/order', lang);
+  const orderLink = storeHref('/store/order', lang);
+  const contact = STORE_BUSINESS.phone;
 
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -160,7 +163,7 @@ export function StoreCheckout({ lang }: { lang: StoreLang }) {
     const phone = storeMobile(form.get('phone'));
     if (!phone || form.get('agree') !== 'on') { setProblem('invalid'); return; }
     const key = crypto.randomUUID();
-    if (!saveStoreAttempt({ key })) { setAttempt('blocked'); return; }
+    if (!saveStoreAttempt({ key })) { setAttempt('blocked'); setStorageError(true); return; }
     submitLock.current = true;
     setSubmitting(true);
     setProblem(null);
@@ -179,8 +182,8 @@ export function StoreCheckout({ lang }: { lang: StoreLang }) {
       if (r.ok) {
         const bookmark = validatedBookmark(result?.orderUrl);
         if (!bookmark || !ORDER_NUMBER_RE.test(result?.order?.number ?? '')) throw new Error('store_checkout_response');
-        const current = { key, number: result.order.number as string, bookmark };
-        if (!saveStoreAttempt(current)) throw new Error('store_checkout_storage');
+        const current = { key, number: result.order.number as string };
+        if (!saveStoreAttempt(current, bookmark)) { setStorageError(true); throw new Error('store_checkout_storage'); }
         setAttempt(current);
         if (result.order.total_agorot !== basket.total) throw new Error('store_checkout_total');
         submitHostedCheckout(result.checkout);
@@ -191,7 +194,8 @@ export function StoreCheckout({ lang }: { lang: StoreLang }) {
         : r.status === 422 && result?.error === 'limits' ? 'limit'
         : r.status === 429 && result?.error === 'rate_limited' ? 'busy'
         : (r.status === 403 || r.status === 404 || r.status === 413) ? 'submitError' : null;
-      if (!rejected || !clearStoreAttempt(key)) throw new Error('store_checkout_unknown');
+      if (!rejected) throw new Error('store_checkout_unknown');
+      if (!clearStoreAttempt(key)) { setStorageError(true); throw new Error('store_checkout_storage'); }
       submitLock.current = false;
       setAttempt(null);
       setProblem(rejected);
@@ -208,9 +212,11 @@ export function StoreCheckout({ lang }: { lang: StoreLang }) {
     <Steps lang={lang} current={1} />
     <div className="mks-heading"><h1>{t.checkout}</h1><p className="mks-intro">{t.checkoutIntro}</p></div>
     <BasketState basket={basket} lang={lang} />
+    {(storageError || (attempt === 'blocked' && !problem)) && <p className="mks-notice mks-error mt-3" role="alert">{t.storageBlocked}</p>}
     {locked && <div className="mks-card mks-panel mt-3">
       <p className="mks-notice mks-caution" role="alert">{t.checkoutUnknown}</p>
       <a className="mks-button mks-button-light" href={orderLink}>{t.order}</a>
+      {!contact.todo && <p>{t.orderHelp} <a className="mks-link" href={`tel:${contact.value.replace(/[^+\d]/g, '')}`}><bdi dir="ltr">{contact.value}</bdi></a></p>}
     </div>}
     {ready && attempt === null && <div className="mks-sheet mt-3">
       <form className="mks-card mks-panel" onSubmit={submit}>

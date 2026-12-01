@@ -17,7 +17,7 @@ export const storeCopy = {
     consent: "קראתי ואני מסכים/ה לתקנון ולמדיניות הביטולים", pay: "מעבר לתשלום ב־UPAY", paying: "מכינים את המעבר לתשלום…",
     checkoutIntro: "ממלאים פרטים לאיסוף, ואז עוברים לטופס התשלום של UPAY.", priceChanged: "המחיר או הזמינות של מוצרים השתנו. חזרו לעגלה ובדקו את הסכום המעודכן.",
     checkoutUnknown: "לא הצלחנו לוודא מה קרה להזמנה. אל תתחילו תשלום נוסף לפני שתבדקו את מצב ההזמנה או תפנו למכון.",
-    storageBlocked: "הדפדפן אינו מאפשר לשמור את העגלה. אפשרו שמירת נתונים באתר כדי להמשיך.", statusUnavailable: "לא ניתן להציג את ההזמנה כרגע. נסו שוב או פנו למכון.",
+    storageBlocked: "לא הצלחנו לשמור או לעדכן את נתוני העגלה או ההזמנה בדפדפן. אפשרו שמירת נתוני אתר כדי להמשיך.", statusUnavailable: "לא ניתן להציג את ההזמנה כרגע. נסו שוב או פנו למכון.",
     orderNumber: "מספר הזמנה", contact: "פרטי העסק", cancellationIntro: "אפשר לבטל עסקה בתוך 14 ימים מיום קבלת המוצר או מיום קבלת מסמך פרטי העסקה, לפי המאוחר. הטופס שולח הודעת ביטול לצוות המכון. אפשר לבטל גם בטלפון {phone}, בדוא״ל {email} או בדואר רשום. התנאים המלאים בתקנון.",
     sendCancel: "שליחת הודעת ביטול", cancelSent: "הודעת הביטול התקבלה. צוות המכון יפנה אליכם בנוגע להחזרת המוצר ולהחזר הכספי. שמרו את מספר ההזמנה.",
     businessNumber: "מספר עוסק / ח.פ.", address: "כתובת", emailLabel: "דוא״ל", phoneLabel: "טלפון",
@@ -61,7 +61,7 @@ export const storeCopy = {
     consent: "قرأتُ الشروط وسياسة الإلغاء وأوافق عليها", pay: "المتابعة إلى الدفع عبر UPAY", paying: "جارٍ تجهيز الانتقال إلى الدفع…",
     checkoutIntro: "أدخلوا بيانات الاستلام، ثم انتقلوا إلى نموذج الدفع الخاص بـ UPAY.", priceChanged: "تغيّر السعر أو توفّر بعض المنتجات. عودوا إلى السلة وتحقّقوا من المبلغ المحدّث.",
     checkoutUnknown: "تعذّر التحقق مما حدث للطلب. لا تبدؤوا دفعة جديدة قبل التحقق من حالة الطلب أو التواصل مع المعهد.",
-    storageBlocked: "المتصفح لا يسمح بحفظ السلة. اسمحوا بحفظ بيانات الموقع للمتابعة.", statusUnavailable: "تعذّر عرض الطلب الآن. حاولوا مجددًا أو تواصلوا مع المعهد.",
+    storageBlocked: "تعذّر حفظ بيانات السلة أو الطلب أو تحديثها في المتصفح. اسمحوا بحفظ بيانات الموقع للمتابعة.", statusUnavailable: "تعذّر عرض الطلب الآن. حاولوا مجددًا أو تواصلوا مع المعهد.",
     orderNumber: "رقم الطلب", contact: "بيانات المصلحة التجارية", cancellationIntro: "يمكن إلغاء المعاملة خلال 14 يومًا من يوم استلام المنتج أو من يوم استلام وثيقة تفاصيل المعاملة، أيّهما أبعد. يرسل هذا النموذج إشعار إلغاء إلى فريق المعهد. يمكن الإلغاء أيضًا عبر الهاتف {phone}، أو البريد الإلكتروني {email}، أو البريد المسجّل. الشروط الكاملة في صفحة الشروط.",
     sendCancel: "إرسال إشعار الإلغاء", cancelSent: "استُلم إشعار الإلغاء. سيتواصل معكم فريق المعهد بشأن إرجاع المنتج وردّ المبلغ. احتفظوا برقم الطلب.",
     businessNumber: "رقم المشغّل المرخّص / رقم الشركة", address: "العنوان", emailLabel: "البريد الإلكتروني", phoneLabel: "الهاتف",
@@ -105,7 +105,7 @@ export const storeCopy = {
     consent: "I have read and agree to the terms and cancellation policy", pay: "Continue to UPAY payment", paying: "Preparing payment…",
     checkoutIntro: "Enter your pickup details, then continue to the UPAY payment form.", priceChanged: "Price or availability changed. Return to the cart and check the updated total.",
     checkoutUnknown: "We couldn't confirm what happened to the order. Do not start another payment before checking the order status or contacting the institute.",
-    storageBlocked: "Your browser cannot save the cart. Allow site data to continue.", statusUnavailable: "We can't show the order right now. Try again or contact the institute.",
+    storageBlocked: "We couldn't save or update your cart or order data in this browser. Allow site data to continue.", statusUnavailable: "We can't show the order right now. Try again or contact the institute.",
     orderNumber: "Order number", contact: "Business details", cancellationIntro: "You can cancel within 14 days of receiving the product or receiving the transaction details document, whichever is later. This form sends a cancellation notice to the institute. You can also cancel by phone at {phone}, by email at {email}, or by registered mail. Full conditions are in the terms.",
     sendCancel: "Send cancellation notice", cancelSent: "Your cancellation notice was received. Institute staff will contact you about returning the product and the refund. Keep your order number.",
     businessNumber: "Business or company number", address: "Address", emailLabel: "Email", phoneLabel: "Phone",
@@ -140,14 +140,17 @@ export const storeLanguages = [{ code: 'he', label: 'עברית' }, { code: 'ar'
 export const storeDetailsCopy = {
   he: {
     invalid: 'בדקו את הפרטים. יש להזין מספר נייד ישראלי תקין.', busy: 'מנסים שוב בעוד כמה דקות.', failed: ['התשלום לא הושלם', 'אפשר לחזור לעגלה ולבדוק את הפריטים.'], expired: ['פג תוקף ההזמנה', 'אפשר לחזור לעגלה אם עדיין תרצו להזמין.'],
+    otherSession: ['התשלום ייבדק', 'התשלום התקבל לבדיקה. כדי לעיין בפרטי ההזמנה, פתחו את הקישור הפרטי ששמרתם.'],
     bookmark: 'קישור פרטי לשמירת ההזמנה', bookmarkWarning: 'כל מי שמחזיק בקישור יכול לראות את סטטוס ההזמנה.', newOrder: 'ריקון העגלה והתחלת הזמנה חדשה', cartStep: 'עגלה', checkoutStep: 'פרטים', paymentStep: 'תשלום', termsDraft: 'טיוטה לאישור: טרם הושלמו כל פרטי העסק.',
   },
   ar: {
     invalid: 'تحقّقوا من التفاصيل. أدخلوا رقم هاتف محمول إسرائيليًا صحيحًا.', busy: 'حاولوا مرة أخرى بعد بضع دقائق.', failed: ['لم يكتمل الدفع', 'يمكنكم العودة إلى السلة ومراجعة المنتجات.'], expired: ['انتهت صلاحية الطلب', 'يمكنكم العودة إلى السلة إذا أردتم الطلب من جديد.'],
+    otherSession: ['سيتمّ التحقّق من الدفع', 'ورد الدفع للتحقّق منه. للاطّلاع على تفاصيل الطلب، افتحوا الرابط الخاص الذي حفظتموه.'],
     bookmark: 'رابط خاص لحفظ الطلب', bookmarkWarning: 'كل من لديه الرابط يستطيع الاطّلاع على حالة الطلب.', newOrder: 'إفراغ السلة وبدء طلب جديد', cartStep: 'السلة', checkoutStep: 'التفاصيل', paymentStep: 'الدفع', termsDraft: 'مسودة للموافقة: لم تُستكمل بعد جميع بيانات المصلحة التجارية.',
   },
   en: {
     invalid: 'Check your details and enter a valid Israeli mobile number.', busy: 'Try again in a few minutes.', failed: ['Payment was not completed', 'You can return to your cart to review your items.'], expired: ['Order expired', 'Return to the cart if you’d still like to order.'],
+    otherSession: ['Payment verification', 'The payment was received for verification. To view the order details, open the private order link you saved.'],
     bookmark: 'Private link to bookmark this order', bookmarkWarning: 'Anyone with this link can see the order status.', newOrder: 'Empty the cart and start a new order', cartStep: 'Cart', checkoutStep: 'Details', paymentStep: 'Payment', termsDraft: 'Draft for approval: some business details are still missing.',
   },
 } as const;

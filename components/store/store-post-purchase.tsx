@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ORDER_NUMBER_RE, ORDER_STATUSES, type OrderView, type StoreLang } from '@/lib/store/shared';
 import { STORE_BUSINESS, STORE_CANCEL_URL, STORE_TERMS_URL } from '@/lib/store/business';
 import { storeBrandCopy, storeCopy, storeDetailsCopy } from './store-copy';
-import { clearStoreAttempt, readStoreAttempt, storeMobile, TOKEN_RE, writeCart } from './store-cart-data';
+import { clearStoreAttempt, readStoreAttempt, storeMobile, takeStoreBookmark, TOKEN_RE, writeCart } from './store-cart-data';
 import { Pickup, Price, StoreBusinessDetails, StoreBusinessText, StoreIcon, StoreProductWarnings, storeHref } from './store-ui';
 
 function orderPayload(payload: unknown): OrderView | null {
@@ -15,10 +15,11 @@ function orderPayload(payload: unknown): OrderView | null {
   return p as OrderView;
 }
 
-export function StoreOrder({ lang }: { lang: StoreLang }) {
+export function StoreOrder({ lang, otherSession, salesOpen }: { lang: StoreLang; otherSession: boolean; salesOpen: boolean }) {
   const t = storeCopy[lang], labels = storeDetailsCopy[lang], b = storeBrandCopy[lang];
   const [view, setView] = useState<OrderView | null>(null);
   const [checking, setChecking] = useState(true);
+  const [needsSavedLink, setNeedsSavedLink] = useState(otherSession);
   const [revision, refresh] = useState(0);
   const [bookmark, setBookmark] = useState<string>();
   const [attemptKey, setAttemptKey] = useState<string>();
@@ -27,38 +28,55 @@ export function StoreOrder({ lang }: { lang: StoreLang }) {
   const manualRefresh = useRef(false);
   const capability = useRef<string>();
   const invalidCapability = useRef(false);
+  const rememberedBookmark = useRef<{ number: string; path: string }>();
   useEffect(() => {
     const active = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     let reads = 0;
     const hash = window.location.hash.slice(1);
-    if (hash) {
+    if (hash && hash !== 'mks-content') {
       capability.current = TOKEN_RE.test(hash) ? hash : undefined;
       invalidCapability.current = !capability.current;
       history.replaceState(history.state, '', location.pathname + location.search);
     }
-    if (invalidCapability.current) {
+    const requiresToken = () => otherSession || new URLSearchParams(location.search).getAll('session').includes('other');
+    const needsToken = requiresToken() && !capability.current;
+    setNeedsSavedLink(needsToken);
+    const clearOrder = () => {
       setView(null); setBookmark(undefined); setAttemptKey(undefined);
       setChecking(false);
+    };
+    if (invalidCapability.current || needsToken) {
+      clearOrder();
       return;
     }
     async function poll() {
       reads++;
       let current: OrderView | null = null;
       const submittedToken = capability.current;
+      const useExplicitToken = requiresToken();
+      if (useExplicitToken && !submittedToken) { setNeedsSavedLink(true); clearOrder(); return; }
       try {
         const r = await fetch('/api/store/order/status', {
-          method: 'POST', credentials: 'same-origin', cache: 'no-store', signal: active.signal,
+          method: 'POST', credentials: useExplicitToken ? 'omit' : 'same-origin', cache: 'no-store', signal: active.signal,
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ lang, ...(submittedToken ? { token: submittedToken } : {}) }),
         });
         if (r.ok) current = orderPayload(await r.json());
       } catch { /* display generic unavailable status */ }
       if (active.signal.aborted) return;
+      if (requiresToken() && !submittedToken) { setNeedsSavedLink(true); clearOrder(); return; }
       const attempt = readStoreAttempt();
       const matched = current && attempt && attempt !== 'blocked' && attempt.number === current.number ? attempt : null;
+      if (attempt === 'blocked') setStorageError(true);
+      if (current && rememberedBookmark.current?.number !== current.number) rememberedBookmark.current = undefined;
+      if (current && matched) {
+        const handoff = takeStoreBookmark({ key: matched.key, number: current.number });
+        if (handoff === 'blocked') setStorageError(true);
+        else if (handoff) rememberedBookmark.current = { number: current.number, path: handoff };
+      }
       setBookmark(current ? (submittedToken ? `${storeHref('/store/order', lang)}#${submittedToken}`
-        : matched?.bookmark?.replace(/\?lang=(he|ar|en)#/, `?lang=${lang}#`)) : undefined);
+        : rememberedBookmark.current?.path.replace(/\?lang=(he|ar|en)#/, `?lang=${lang}#`)) : undefined);
       setAttemptKey(matched?.key);
       setView(current);
       setChecking(false);
@@ -66,11 +84,20 @@ export function StoreOrder({ lang }: { lang: StoreLang }) {
     }
     void poll();
     return () => { active.abort(); clearTimeout(timer); };
-  }, [lang, revision]);
+  }, [lang, otherSession, revision]);
   useEffect(() => {
-    const hashChanged = () => { setView(null); setChecking(true); refresh(n => n + 1); };
+    const resetAndRefresh = () => {
+      setView(null); setBookmark(undefined); setAttemptKey(undefined);
+      setChecking(true); refresh(n => n + 1);
+    };
+    const hashChanged = () => {
+      if (location.hash !== '#mks-content') {
+        rememberedBookmark.current = undefined;
+        resetAndRefresh();
+      }
+    };
     const restore = (event: PageTransitionEvent) => {
-      if (event.persisted) { setView(null); setChecking(true); refresh(n => n + 1); }
+      if (event.persisted) resetAndRefresh();
     };
     window.addEventListener('hashchange', hashChanged);
     window.addEventListener('pageshow', restore);
@@ -80,18 +107,28 @@ export function StoreOrder({ lang }: { lang: StoreLang }) {
     if (!checking && manualRefresh.current) { manualRefresh.current = false; feedback.current?.focus(); }
   }, [checking]);
 
-  const failed = view?.status === 'awaiting_payment' && view.payment === 'failed';
-  const retryOrder = failed || view?.status === 'expired';
-  const paid = view?.status === 'paid' || view?.status === 'ready' || view?.status === 'collected';
+  const state = view?.status;
+  const waiting = state === 'awaiting_payment' || state === 'expired';
+  const underReview = state === 'review' || view?.payment === 'review';
+  // Do not infer a safe retry from a local timeout or the server's display status.
+  const retryOrder = waiting && !underReview && view?.can_start_again === true;
+  const paid = !underReview && (state === 'paid' || state === 'ready' || state === 'collected');
   const date = (ts: string) => new Intl.DateTimeFormat(lang === 'ar' ? 'ar-IL-u-nu-latn' : `${lang}-IL`, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Jerusalem' }).format(new Date(ts));
   const phone = view?.business.phone ?? STORE_BUSINESS.phone;
-  const state = view?.status;
-  const text = !state ? null : state === 'expired' ? labels.expired : failed ? labels.failed : t.states[state === 'awaiting_payment' ? (view?.payment === 'pending' ? 'pending' : 'awaiting') : state];
+  const text = !view ? null : underReview ? t.states.review
+    : retryOrder ? (view.payment === 'failed' ? labels.failed : labels.expired)
+    : view.status === 'expired' ? t.states.pending
+    : view.status === 'awaiting_payment' ? t.states[view.payment === null ? 'awaiting' : 'pending']
+    : t.states[view.status];
   const retry = () => { manualRefresh.current = true; setChecking(true); refresh(n => n + 1); };
   const startAgain = (empty: boolean) => {
     if ((empty && !writeCart([])) || (attemptKey && !clearStoreAttempt(attemptKey))) { setStorageError(true); return; }
     location.assign(storeHref(empty ? '/store' : '/store/cart', lang));
   };
+  if (needsSavedLink) return <section className="mks-card mks-panel" aria-labelledby="mks-order-title">
+    <h1 id="mks-order-title">{labels.otherSession[0]}</h1>
+    <p className="mks-intro">{labels.otherSession[1]}</p>
+  </section>;
   return <div className="mks-panel">
     <section className="mks-card mks-panel mks-no-print" aria-labelledby="mks-order-title">
       <div ref={feedback} tabIndex={-1} className="mks-panel" role="status">
@@ -101,9 +138,9 @@ export function StoreOrder({ lang }: { lang: StoreLang }) {
         {checking ? <p>{t.loading}</p> : <p className="mks-intro">{text?.[1] ?? t.statusUnavailable}</p>}
         {view && <p><strong>{t.orderNumber}:</strong> <bdi dir="ltr">{view.number}</bdi></p>}
       </div>
-      {(!view || (view.status === 'awaiting_payment' && !failed) || view.status === 'review') &&
+      {(!view || (waiting && !retryOrder) || underReview) &&
         <button className="mks-button mks-button-light" type="button" onClick={retry} disabled={checking}>{t.retry}</button>}
-      {retryOrder && (attemptKey ?
+      {salesOpen && !checking && !storageError && retryOrder && (attemptKey ?
         <button className="mks-button mks-button-light" type="button" onClick={() => startAgain(false)}>{t.openCart}</button> :
         <a className="mks-button mks-button-light" href={storeHref('/store/cart', lang)}>{t.openCart}</a>)}
     </section>
@@ -130,7 +167,7 @@ export function StoreOrder({ lang }: { lang: StoreLang }) {
     <div className="mks-card mks-panel mks-no-print">
       <p>{t.orderHelp} {!phone.todo && <a className="mks-link" href={`tel:${phone.value.replace(/[^+\d]/g, '')}`}><bdi dir="ltr">{phone.value}</bdi></a>}</p>
       {bookmark && <div><a className="mks-link" href={bookmark}>{labels.bookmark}</a><p className="text-sm text-slate-700">{labels.bookmarkWarning}</p></div>}
-      {!checking && attemptKey && (paid || view?.status === 'cancelled') &&
+      {salesOpen && !checking && !storageError && attemptKey && paid &&
         <button className="mks-button mks-button-light" type="button" onClick={() => startAgain(true)}>{labels.newOrder}</button>}
       {storageError && <p role="alert">{t.storageBlocked}</p>}
     </div>
