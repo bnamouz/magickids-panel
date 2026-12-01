@@ -72,6 +72,7 @@ This bot is built so that cannot happen:
 | `INSTITUTE_WA_GLOBAL_CAP` | no | Default 60 per hour. |
 | `INSTITUTE_WA_TAKEOVER_HOURS` | no | Default 12. |
 | `INSTITUTE_WA_MODEL` | no | Default `gpt-4o-mini`. |
+| `INSTITUTE_WA_PANEL_REPLY_ENABLED` | no | `1` enables staff replies from the inbox. Default off (503). |
 
 ## Database
 
@@ -109,8 +110,28 @@ needed for echo recognition and human takeover). Leave `message_ack` and
   from the phone (12h takeover).
 - Removing `INSTITUTE_WA_WEBHOOK_SECRET` makes every webhook call return 401.
 
+## Staff replies from the panel
+
+`POST /api/admin/whatsapp-inbox` with `action: 'reply'` (`lib/institute-wa/panel-reply.ts`) sends one message to an
+existing 1:1 chat (`@c.us`, not internal/ignored numbers) from the institute sender only
+(`sendInstituteWhatsAppText`, identity verified). No schema change:
+
+- **Idempotency:** the row (`direction 'staff'`, `status 'sending'`, `meta.via 'panel'`, staff id/name, client_id) is
+  inserted before the send with `reference_id = 'mkpanel-' + client_id` (unique column). The same client_id never sends
+  again (`state: 'duplicate'`).
+- **Echo:** the same value is the UltraMsg `referenceId`. The `message_create` echo is matched to that row (or, without a
+  referenceId, by body among unmatched panel rows of the last 30 minutes), stores the provider id on it and confirms
+  it as `sent`. It is never recorded as a second staff row and never reaches the bot.
+- **Takeover:** the bot is paused for `INSTITUTE_WA_TAKEOVER_HOURS` before sending (a longer pause is kept) and the pause
+  is restored if the send fails. `mark_handled` applies only to a confirmed send. A timeout is `uncertain`, never retried.
+- **Limits:** 20 per chat and 120 per staff member per hour (counted from the rows; soft under concurrency).
+- **Audit:** `institute_wa_staff_reply` before the send (no audit, no send) and after it with the final state; metadata
+  has length, last 4 digits, state and client_id only.
+
 ## Tests
 
 `npm run test:institute-wa` — guards, dedupe, modes, caps, takeover, echo
 recognition, JSON validation and message composition, against the real
 migration in PGlite. No network calls and no WhatsApp messages.
+`npm run test:institute-wa-panel` — panel replies: validation, chat checks, idempotency, timeout/failure, rate limits
+and webhook echo dedupe.
