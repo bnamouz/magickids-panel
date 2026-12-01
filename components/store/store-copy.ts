@@ -141,16 +141,19 @@ export const storeDetailsCopy = {
   he: {
     invalid: 'בדקו את הפרטים. יש להזין מספר נייד ישראלי תקין.', busy: 'מנסים שוב בעוד כמה דקות.', failed: ['התשלום לא הושלם', 'אפשר לחזור לעגלה ולבדוק את הפריטים.'], expired: ['פג תוקף ההזמנה', 'אפשר לחזור לעגלה אם עדיין תרצו להזמין.'],
     otherSession: ['התשלום ייבדק', 'התשלום התקבל לבדיקה. כדי לעיין בפרטי ההזמנה, פתחו את הקישור הפרטי ששמרתם.'],
+    otherOrder: ['מצב ההזמנה אינו זמין בלשונית זו', 'כדי לעיין בפרטי ההזמנה, פתחו את הקישור הפרטי ששמרתם.'],
     bookmark: 'קישור פרטי לשמירת ההזמנה', bookmarkWarning: 'כל מי שמחזיק בקישור יכול לראות את סטטוס ההזמנה.', newOrder: 'ריקון העגלה והתחלת הזמנה חדשה', cartStep: 'עגלה', checkoutStep: 'פרטים', paymentStep: 'תשלום', termsDraft: 'טיוטה לאישור: טרם הושלמו כל פרטי העסק.',
   },
   ar: {
     invalid: 'تحقّقوا من التفاصيل. أدخلوا رقم هاتف محمول إسرائيليًا صحيحًا.', busy: 'حاولوا مرة أخرى بعد بضع دقائق.', failed: ['لم يكتمل الدفع', 'يمكنكم العودة إلى السلة ومراجعة المنتجات.'], expired: ['انتهت صلاحية الطلب', 'يمكنكم العودة إلى السلة إذا أردتم الطلب من جديد.'],
     otherSession: ['سيتمّ التحقّق من الدفع', 'ورد الدفع للتحقّق منه. للاطّلاع على تفاصيل الطلب، افتحوا الرابط الخاص الذي حفظتموه.'],
+    otherOrder: ['حالة الطلب غير متاحة في علامة التبويب هذه', 'للاطّلاع على تفاصيل الطلب، افتحوا الرابط الخاص الذي حفظتموه.'],
     bookmark: 'رابط خاص لحفظ الطلب', bookmarkWarning: 'كل من لديه الرابط يستطيع الاطّلاع على حالة الطلب.', newOrder: 'إفراغ السلة وبدء طلب جديد', cartStep: 'السلة', checkoutStep: 'التفاصيل', paymentStep: 'الدفع', termsDraft: 'مسودة للموافقة: لم تُستكمل بعد جميع بيانات المصلحة التجارية.',
   },
   en: {
     invalid: 'Check your details and enter a valid Israeli mobile number.', busy: 'Try again in a few minutes.', failed: ['Payment was not completed', 'You can return to your cart to review your items.'], expired: ['Order expired', 'Return to the cart if you’d still like to order.'],
     otherSession: ['Payment verification', 'The payment was received for verification. To view the order details, open the private order link you saved.'],
+    otherOrder: ['Order status unavailable in this tab', 'To view the order details, open the private order link you saved.'],
     bookmark: 'Private link to bookmark this order', bookmarkWarning: 'Anyone with this link can see the order status.', newOrder: 'Empty the cart and start a new order', cartStep: 'Cart', checkoutStep: 'Details', paymentStep: 'Payment', termsDraft: 'Draft for approval: some business details are still missing.',
   },
 } as const;

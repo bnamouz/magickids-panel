@@ -19,7 +19,7 @@ export function StoreOrder({ lang, otherSession, salesOpen }: { lang: StoreLang;
   const t = storeCopy[lang], labels = storeDetailsCopy[lang], b = storeBrandCopy[lang];
   const [view, setView] = useState<OrderView | null>(null);
   const [checking, setChecking] = useState(true);
-  const [needsSavedLink, setNeedsSavedLink] = useState(otherSession);
+  const [savedLinkReason, setSavedLinkReason] = useState<'payment' | 'otherOrder' | null>(otherSession ? 'payment' : null);
   const [revision, refresh] = useState(0);
   const [bookmark, setBookmark] = useState<string>();
   const [attemptKey, setAttemptKey] = useState<string>();
@@ -41,7 +41,7 @@ export function StoreOrder({ lang, otherSession, salesOpen }: { lang: StoreLang;
     }
     const requiresToken = () => otherSession || new URLSearchParams(location.search).getAll('session').includes('other');
     const needsToken = requiresToken() && !capability.current;
-    setNeedsSavedLink(needsToken);
+    setSavedLinkReason(needsToken ? 'payment' : null);
     const clearOrder = () => {
       setView(null); setBookmark(undefined); setAttemptKey(undefined);
       setChecking(false);
@@ -55,7 +55,7 @@ export function StoreOrder({ lang, otherSession, salesOpen }: { lang: StoreLang;
       let current: OrderView | null = null;
       const submittedToken = capability.current;
       const useExplicitToken = requiresToken();
-      if (useExplicitToken && !submittedToken) { setNeedsSavedLink(true); clearOrder(); return; }
+      if (useExplicitToken && !submittedToken) { setSavedLinkReason('payment'); clearOrder(); return; }
       try {
         const r = await fetch('/api/store/order/status', {
           method: 'POST', credentials: useExplicitToken ? 'omit' : 'same-origin', cache: 'no-store', signal: active.signal,
@@ -65,8 +65,14 @@ export function StoreOrder({ lang, otherSession, salesOpen }: { lang: StoreLang;
         if (r.ok) current = orderPayload(await r.json());
       } catch { /* display generic unavailable status */ }
       if (active.signal.aborted) return;
-      if (requiresToken() && !submittedToken) { setNeedsSavedLink(true); clearOrder(); return; }
+      if (requiresToken() && !submittedToken) { setSavedLinkReason('payment'); clearOrder(); return; }
       const attempt = readStoreAttempt();
+      if (current && !submittedToken && attempt && attempt !== 'blocked' && attempt.number && attempt.number !== current.number) {
+        rememberedBookmark.current = undefined;
+        setSavedLinkReason('otherOrder');
+        clearOrder();
+        return;
+      }
       const matched = current && attempt && attempt !== 'blocked' && attempt.number === current.number ? attempt : null;
       if (attempt === 'blocked') setStorageError(true);
       if (current && rememberedBookmark.current?.number !== current.number) rememberedBookmark.current = undefined;
@@ -125,10 +131,13 @@ export function StoreOrder({ lang, otherSession, salesOpen }: { lang: StoreLang;
     if ((empty && !writeCart([])) || (attemptKey && !clearStoreAttempt(attemptKey))) { setStorageError(true); return; }
     location.assign(storeHref(empty ? '/store' : '/store/cart', lang));
   };
-  if (needsSavedLink) return <section className="mks-card mks-panel" aria-labelledby="mks-order-title">
-    <h1 id="mks-order-title">{labels.otherSession[0]}</h1>
-    <p className="mks-intro">{labels.otherSession[1]}</p>
-  </section>;
+  if (savedLinkReason) {
+    const message = savedLinkReason === 'payment' ? labels.otherSession : labels.otherOrder;
+    return <section className="mks-card mks-panel" aria-labelledby="mks-order-title">
+      <h1 id="mks-order-title">{message[0]}</h1>
+      <p className="mks-intro">{message[1]}</p>
+    </section>;
+  }
   return <div className="mks-panel">
     <section className="mks-card mks-panel mks-no-print" aria-labelledby="mks-order-title">
       <div ref={feedback} tabIndex={-1} className="mks-panel" role="status">
