@@ -3,7 +3,7 @@ import './store.css';
 
 export const dynamic = 'force-dynamic';
 export const metadata = {
-  title: 'Magic Kids Store',
+  title: 'MKS',
   robots: { index: false, follow: false },
   referrer: 'no-referrer',
 };

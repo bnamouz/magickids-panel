@@ -26,12 +26,14 @@ export type PublicProduct = {
 };
 /** Business/pickup details from lib/store/business.ts. A value with todo=true is a placeholder (TODO-OWNER). */
 export type BusinessField = { value: string; todo: boolean };
+/** A business detail shown in the page language. */
+export type LocalizedBusinessField = { he: BusinessField; ar: BusinessField; en: BusinessField };
 export type StoreBusiness = {
-  name: BusinessField; legal_name: BusinessField; business_number: BusinessField; address: BusinessField;
+  name: BusinessField; legal_name: BusinessField; business_number: BusinessField; address: LocalizedBusinessField;
   phone: BusinessField; whatsapp: BusinessField; email: BusinessField;
-  pickup: { he: BusinessField; ar: BusinessField; en: BusinessField }; pickup_hours: BusinessField;
-  /** How the receipt/tax invoice is issued (e.g. by UPAY or by the business). */
-  receipt: BusinessField;
+  pickup: LocalizedBusinessField; pickup_hours: LocalizedBusinessField;
+  /** Who issues the receipt/tax invoice. */
+  receipt: LocalizedBusinessField;
   /** Owner approved the terms and cancellation policy texts (value is a version/date). */
   terms_approved: BusinessField;
 };

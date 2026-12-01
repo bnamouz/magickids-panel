@@ -15,7 +15,7 @@ function businessPlaceholder(field: BusinessField, lang: StoreLang) {
 
 export function StoreBusinessText({ text, lang }: { text: string; lang: StoreLang }) {
   const { legal_name, business_number, address, phone, whatsapp, email, pickup, pickup_hours, receipt } = STORE_BUSINESS;
-  const fields = { legal_name, business_number, address, phone, whatsapp, email, pickup: pickup[lang], pickup_hours, receipt };
+  const fields = { legal_name, business_number, address: address[lang], phone, whatsapp, email, pickup: pickup[lang], pickup_hours: pickup_hours[lang], receipt: receipt[lang] };
   return <>{text.split(/(\{(?:legal_name|business_number|address|phone|whatsapp|email|pickup|pickup_hours|receipt)\})/).map((part, i) => {
     if (!part.startsWith('{')) return <Fragment key={i}>{part}</Fragment>;
     const key = part.slice(1, -1) as keyof typeof fields;
@@ -31,7 +31,7 @@ export function StoreBusinessDetails({ lang, business = STORE_BUSINESS }: { lang
     <div><p className="font-bold">{t.contact}</p><p><bdi>{businessPlaceholder(business.name, lang)}</bdi> · {t.institute}</p>
       <p>{t.businessName}: <bdi>{businessPlaceholder(business.legal_name, lang)}</bdi></p>
       <p>{t.businessNumber}: <bdi>{businessPlaceholder(business.business_number, lang)}</bdi></p>
-      <p>{t.address}: <bdi>{businessPlaceholder(business.address, lang)}</bdi></p>
+      <p>{t.address}: <bdi>{businessPlaceholder(business.address[lang], lang)}</bdi></p>
     </div>
     <div>
       <p>{t.phoneLabel}: {business.phone.todo ? <bdi>{businessPlaceholder(business.phone, lang)}</bdi> : <a className="mks-link" href={`tel:${business.phone.value.replace(/[^+\d]/g, '')}`}><bdi dir="ltr">{business.phone.value}</bdi></a>}</p>
@@ -59,7 +59,7 @@ export function StoreShell({ lang, page, children, narrow, demo, salesOpen = tru
   const brand = <>
     {/* eslint-disable-next-line @next/next/no-img-element */}
     <img src={logo.src} alt="" width={36} height={36} />
-    <span><bdi dir="ltr">MKS<span aria-hidden="true">✦</span> MAGIC KIDS STORE</bdi><small>{t.institute}</small></span>
+    <span><bdi dir="ltr">MKS<span aria-hidden="true">✦</span></bdi><small>{t.institute}</small></span>
   </>;
   return <div className="mks min-h-screen" lang={lang} dir={lang === 'en' ? 'ltr' : 'rtl'}>
     <a className="mks-skip sr-only focus:not-sr-only" href="#mks-content">{t.skip}</a>
@@ -111,7 +111,7 @@ export function Pickup({ lang, detail, business = STORE_BUSINESS }: { lang: Stor
   return <div className="mks-pickup"><StoreIcon name="pin" /><div><strong>{t.pickup}</strong>{detail && <>
     <p>{t.pickupDetail}</p>
     <p>{b.pickupAddress}: <bdi>{businessPlaceholder(business.pickup[lang], lang)}</bdi></p>
-    <p>{b.pickupHours}: <bdi>{businessPlaceholder(business.pickup_hours, lang)}</bdi></p>
+    <p>{b.pickupHours}: <bdi>{businessPlaceholder(business.pickup_hours[lang], lang)}</bdi></p>
   </>}</div></div>;
 }
 
