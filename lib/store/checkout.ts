@@ -22,7 +22,7 @@ export async function storeCheckout(i: CheckoutInput, baseUrl: string): Promise<
   if (i.expectedTotalAgorot < 100 || i.expectedTotalAgorot > LIMITS.maxTotalAgorot) return { ok: false, error: 'limits' };
   const reference = newPaymentReference(), token = newOrderToken();
   // Build the form first (for the total the RPC must confirm) so a local config error never strands an order.
-  const checkout = hostedForm({ reference, amount: i.expectedTotalAgorot / 100, description: 'Magic Kids Store',
+  const checkout = hostedForm({ reference, amount: i.expectedTotalAgorot / 100, description: 'MKS',
     baseUrl, lang: i.lang === 'en' ? 'EN' : 'HE' });
   const { data, error } = await getSupabaseAdmin().rpc('store_checkout', {
     p_key: i.idempotencyKey, p_items: i.items, p_name: i.name, p_phone: i.phone, p_email: i.email ?? '', p_note: i.note ?? '',

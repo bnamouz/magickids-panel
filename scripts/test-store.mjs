@@ -345,8 +345,9 @@ test('import validation: bad records abort the whole run; under-3 mirror matches
 test('store cannot be enabled while business or pickup details are TODO-OWNER', () => {
   const business = load('lib/store/business.ts');
   const missing = business.missingBusinessFields();
-  for (const k of ['legal_name', 'business_number', 'address', 'email', 'pickup.he', 'pickup.ar', 'pickup.en', 'pickup_hours', 'receipt', 'terms_approved'])
-    assert.ok(missing.includes(k), k);
+  // Owner supplied identity, address, email and receipt details; pickup hours and terms approval still gate opening.
+  assert.deepEqual(missing, ['pickup_hours.he', 'pickup_hours.ar', 'pickup_hours.en', 'terms_approved']);
+  assert.match(business.STORE_BUSINESS.business_number.value, /^\d{9}$/);
   assert.equal(business.storeBusinessReady(), false);
   assert.doesNotMatch(business.STORE_BUSINESS.name.value, /[\u0590-\u05ff\u0600-\u06ff]/, 'brand name is script-neutral');
   const env = { ...process.env };
@@ -361,7 +362,7 @@ test('store cannot be enabled while business or pickup details are TODO-OWNER', 
   const filled = Object.fromEntries(Object.entries(business.STORE_BUSINESS).map(([k, v]) => [k, 'todo' in v ? { value: 'x', todo: false }
     : Object.fromEntries(Object.keys(v).map(l => [l, { value: 'x', todo: false }]))]));
   assert.deepEqual(business.missingBusinessFields(filled), []);
-  assert.deepEqual(business.missingBusinessFields({ ...filled, legal_name: { value: 'TODO-OWNER: x', todo: false }, receipt: { value: ' ', todo: false } }), ['legal_name', 'receipt']);
+  assert.deepEqual(business.missingBusinessFields({ ...filled, legal_name: { value: 'TODO-OWNER: x', todo: false }, email: { value: ' ', todo: false } }), ['legal_name', 'email']);
 });
 
 test('customer-facing copy has no literal TODO-OWNER (placeholders only come from lib/store/business.ts)', () => {
