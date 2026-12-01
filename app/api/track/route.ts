@@ -36,6 +36,7 @@ export async function POST(req: NextRequest) {
   if (!parsed.success) return done(400);
   const e = parsed.data;
   if (/^\/pay(?:[/?#]|$)/i.test(e.path ?? '')) return done();
+  if (/^\/store\/(?:cart|checkout|order|cancel)(?:[/?#]|$)/i.test(e.path ?? '')) return done();
   const city = req.headers.get('x-vercel-ip-city');
   const row = { ...e, country: req.headers.get('x-vercel-ip-country') || null, city: city ? decodeURIComponent(city) : null };
   const r = await getSupabaseAdmin().from('site_events').insert(row);

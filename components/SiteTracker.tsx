@@ -2,7 +2,7 @@
 import { useEffect } from 'react';
 import { usePathname } from 'next/navigation';
 import { track } from '@/lib/analytics/client';
-const PRIVATE = ['/admin', '/therapist', '/auth', '/api', '/onboarding/status', '/book/adhd/paid', '/pay'];
+const PRIVATE = ['/admin', '/therapist', '/auth', '/api', '/onboarding/status', '/book/adhd/paid', '/pay', '/store/checkout', '/store/order', '/store/cancel'];
 /** Records page views on public pages only; staff and therapist areas are never tracked. */
 export default function SiteTracker() {
   const pathname = usePathname();

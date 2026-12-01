@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { parentCardEnabled, reconcileAuth, reconcileCardPayments } from '@/lib/payments/adhd-card';
 import { reconcileStage3 } from '@/lib/payments/stage3';
+import { reconcileStore } from '@/lib/store/reconcile';
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -15,8 +16,8 @@ async function run(req: NextRequest) {
   // Any error inside the run (database or UPAY lookup) answers 502 so the scheduler shows a failed run; the lease
   // could not be taken because of a database error → 503 (an actual overlap answers 200 with locked: true).
   try {
-    const [out, stage3] = await Promise.all([reconcileCardPayments(), reconcileStage3()]);
-    return NextResponse.json({ parent_card_enabled: parentCardEnabled(), ...out, stage3 }, { status: out.errors + stage3.errors > 0 ? 502 : 200, headers: { 'Cache-Control': 'no-store' } });
+    const [out, stage3, store] = await Promise.all([reconcileCardPayments(), reconcileStage3(), reconcileStore()]);
+    return NextResponse.json({ parent_card_enabled: parentCardEnabled(), ...out, stage3, store }, { status: out.errors + stage3.errors + store.errors > 0 ? 502 : 200, headers: { 'Cache-Control': 'no-store' } });
   }
   catch { return NextResponse.json({ error: 'unavailable' }, { status: 503 }); }
 }
