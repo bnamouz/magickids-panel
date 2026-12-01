@@ -15,8 +15,18 @@ import { INSTITUTE_NUMBER, INTERNAL_NUMBERS, identity, type BotConfig } from './
 
 export const PANEL_REF_PREFIX = 'mkpanel-';
 export const PANEL_MAX_CHARS = 1500;
+/** Best-effort caps: counted from the rows before the insert, not atomic (concurrent requests can exceed them slightly). */
 export const PANEL_CHAT_PER_HOUR = 20;
 export const PANEL_STAFF_PER_HOUR = 120;
+/** A body-only echo (no referenceId) may confirm a panel row created at most this long ago. */
+export const PANEL_BODY_MATCH_MS = 3 * 60_000;
+/** Errors recorded before the provider call: such a row was never sent and has no legitimate echo. */
+export const PRESEND_ERRORS: readonly string[] = ['audit_failed', 'pause_failed'];
+/** True when the row was handed to the provider (so a webhook echo of it can exist). */
+export function providerAttempted(row: { status: string; meta?: Record<string, unknown> | null }) {
+  if (['sending', 'sent', 'uncertain'].includes(row.status)) return true;
+  return row.status === 'failed' && !PRESEND_ERRORS.includes(String(row.meta?.error ?? ''));
+}
 
 /** Default off; also needs the institute UltraMsg instance. */
 export function panelReplyEnabled(env: Record<string, string | undefined> = process.env) {
@@ -42,7 +52,11 @@ export const replySchema = z.object({
 }).strict();
 export type ReplyInput = z.infer<typeof replySchema>;
 
-export type PanelChat = { chat_phone: string; chat_id: string | null; paused_until: string | null; paused_reason: string | null };
+export type PanelChat = {
+  chat_phone: string; chat_id: string | null; paused_until: string | null; paused_reason: string | null;
+  last_inbound_at: string | null; staff_flagged_at: string | null;
+};
+type Pause = { paused_until: string | null; paused_reason: string | null };
 export type PanelStatus = 'sending' | 'sent' | 'failed' | 'uncertain';
 export interface PanelStore {
   chat(chat_phone: string): Promise<PanelChat | null>;
@@ -53,10 +67,16 @@ export interface PanelStore {
   audit(row: { actor_id: string; message_id: string; metadata: Record<string, unknown> }): Promise<boolean>;
   /** Final state. onlyIfSending: no-op unless still 'sending' (an echo may already have confirmed it). Returns the row status after the call. */
   finish(id: string, patch: { status: PanelStatus; send_id?: string | null; meta?: Record<string, unknown> }, onlyIfSending: boolean): Promise<string | null>;
-  setPause(chat_phone: string, patch: { paused_until?: string | null; paused_reason?: string | null; last_outbound_at?: string }): Promise<void>;
-  /** Restores the previous pause unless someone changed it since (paused_until still equals ours). */
-  restorePause(chat_phone: string, ours: string, prev: { paused_until: string | null; paused_reason: string | null }): Promise<void>;
-  markHandled(chat_phone: string, staff_id: string, at: string): Promise<void>;
+  /** Compare-and-set against the live row: sets our takeover pause only where the pause is still exactly `expected`.
+   *  false: the row changed since it was read (the caller re-reads). */
+  takePause(chat_phone: string, expected: Pause, ours: string): Promise<boolean>;
+  /** Puts `prev` back only where paused_until still equals ours. */
+  restorePause(chat_phone: string, ours: string, prev: Pause): Promise<void>;
+  /** Another panel reply in this chat, created since `since`, in sending/sent/uncertain. */
+  otherActive(chat_phone: string, since: string, excludeId: string): Promise<boolean>;
+  touchOutbound(chat_phone: string, at: string): Promise<void>;
+  /** Marks handled only where last_inbound_at and staff_flagged_at are unchanged since `seen`; false on conflict. */
+  markHandled(chat_phone: string, staff_id: string, at: string, seen: { last_inbound_at: string | null; staff_flagged_at: string | null }): Promise<boolean>;
 }
 export type PanelSender = (args: { toPhone: string; body: string; referenceId: string }) => Promise<{ ok: boolean; id?: string; error?: string }>;
 
@@ -106,17 +126,25 @@ export async function sendPanelReply(input: ReplyInput, staff: { id: string; ful
     return fail(503, 'unavailable');
   }
 
-  // Silence the bot before the send so it cannot answer in parallel; never shorten a longer (manual) pause.
+  // Silence the bot before the send so it cannot answer in parallel. The pause is taken by compare-and-set on the
+  // live row (re-read on conflict), never from a stale snapshot, and a longer pause is never shortened. `ours` carries
+  // random microseconds so it identifies this request's pause.
   const until = new Date(now.getTime() + config.takeoverHours * 3600_000);
-  const prevPause = { paused_until: chat.paused_until, paused_reason: chat.paused_reason };
-  const keepPrev = !!chat.paused_until && new Date(chat.paused_until) >= until;
-  const ours = keepPrev ? chat.paused_until! : until.toISOString();
-  if (!keepPrev) {
-    try { await store.setPause(chat.chat_phone, { paused_until: ours, paused_reason: 'staff_takeover' }); }
-    catch {
-      await store.finish(ins.id, { status: 'failed', meta: { ...meta, error: 'pause_failed' } }, true).catch(() => null);
-      return fail(503, 'unavailable');
+  const ours = until.toISOString().replace(/Z$/, `${String(Math.floor(Math.random() * 1000)).padStart(3, '0')}Z`);
+  let owned: Pause | null = null, cur: Pause | null = chat, settled = false;
+  try {
+    for (let i = 0; i < 3 && !settled; i++) {
+      if (i > 0) cur = await store.chat(chat.chat_phone);
+      if (!cur) break;
+      if (cur.paused_until && new Date(cur.paused_until).getTime() >= until.getTime()) settled = true; // a longer pause is kept
+      else if (await store.takePause(chat.chat_phone, { paused_until: cur.paused_until, paused_reason: cur.paused_reason }, ours)) {
+        owned = { paused_until: cur.paused_until, paused_reason: cur.paused_reason }; settled = true;
+      }
     }
+  } catch { settled = false; }
+  if (!settled) {
+    await store.finish(ins.id, { status: 'failed', meta: { ...meta, error: 'pause_failed' } }, true).catch(() => null);
+    return fail(503, 'unavailable');
   }
 
   const sent = await deps.send({ toPhone: `+${chat.chat_phone}`, body: input.text, referenceId: ref }).catch(() => ({ ok: false, error: 'send_uncertain' }) as { ok: boolean; id?: string; error?: string });
@@ -128,12 +156,19 @@ export async function sendPanelReply(input: ReplyInput, staff: { id: string; ful
   }
 
   if (state === 'failed') {
-    if (!keepPrev) await store.restorePause(chat.chat_phone, ours, prevPause).catch(() => null);
-  } else await store.setPause(chat.chat_phone, { last_outbound_at: now.toISOString() }).catch(() => null);
+    // Only a definitive failure lifts our pause, and only when nobody else relies on it. If unsure, keep it.
+    if (owned) {
+      const other = await store.otherActive(chat.chat_phone, now.toISOString(), ins.id).catch(() => true);
+      if (!other) await store.restorePause(chat.chat_phone, ours, owned).catch(() => null);
+    }
+  } else await store.touchOutbound(chat.chat_phone, now.toISOString()).catch(() => null);
 
-  // Only a confirmed send closes the case; an uncertain one stays open for staff to check.
-  const handled = state === 'sent' && !!input.mark_handled;
-  if (handled) await store.markHandled(chat.chat_phone, staff.id, now.toISOString()).catch(() => null);
+  // Only a confirmed send closes the case (an uncertain one stays open), and only if no family message or new flag
+  // arrived since the chat was read.
+  let handled = false;
+  if (state === 'sent' && input.mark_handled) {
+    handled = await store.markHandled(chat.chat_phone, staff.id, now.toISOString(), { last_inbound_at: chat.last_inbound_at, staff_flagged_at: chat.staff_flagged_at }).catch(() => false);
+  }
   await store.audit({ actor_id: staff.id, message_id: ins.id, metadata: { ...auditMeta, state, handled } }).catch(() => false);
 
   if (state === 'failed') return { http: 502, body: { error: 'send_failed', message_id: ins.id } };

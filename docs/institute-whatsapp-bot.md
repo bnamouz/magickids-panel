@@ -119,12 +119,19 @@ existing 1:1 chat (`@c.us`, not internal/ignored numbers) from the institute sen
 - **Idempotency:** the row (`direction 'staff'`, `status 'sending'`, `meta.via 'panel'`, staff id/name, client_id) is
   inserted before the send with `reference_id = 'mkpanel-' + client_id` (unique column). The same client_id never sends
   again (`state: 'duplicate'`).
-- **Echo:** the same value is the UltraMsg `referenceId`. The `message_create` echo is matched to that row (or, without a
-  referenceId, by body among unmatched panel rows of the last 30 minutes), stores the provider id on it and confirms
-  it as `sent`. It is never recorded as a second staff row and never reaches the bot.
-- **Takeover:** the bot is paused for `INSTITUTE_WA_TAKEOVER_HOURS` before sending (a longer pause is kept) and the pause
-  is restored if the send fails. `mark_handled` applies only to a confirmed send. A timeout is `uncertain`, never retried.
-- **Limits:** 20 per chat and 120 per staff member per hour (counted from the rows; soft under concurrency).
+- **Echo:** the same value is the UltraMsg `referenceId` (UltraMsg echoes it on `fromMe` events). The
+  `message_create` echo is matched to that row, stores the provider id on it and confirms it as `sent`; it is never
+  recorded as a second staff row and never reaches the bot. Only for an echo with no referenceId at all, an identical
+  body among panel rows handed to the provider in the last 3 minutes is matched, and the takeover pause is then always
+  ensured (it may have been an identical message typed on the phone). Rows that failed before the provider call
+  (`audit_failed`, `pause_failed`) are never confirmed: such an event is a normal staff takeover.
+- **Takeover:** before sending, the pause (`INSTITUTE_WA_TAKEOVER_HOURS`) is taken by compare-and-set on the live row;
+  a longer pause is never shortened. After a definitive failure the previous pause is restored only if the pause is
+  still ours and no other panel reply in that chat is in progress or sent; otherwise it is kept.
+- **Handled:** `mark_handled` applies only to a confirmed send, and only if no family message or new staff flag arrived
+  since the chat was read (`handled: false` otherwise). A timeout is `uncertain`, never retried.
+- **Limits (best effort, not atomic):** 20 per chat and 120 per staff member per hour, counted from the rows before
+  the insert; concurrent requests can exceed them slightly.
 - **Audit:** `institute_wa_staff_reply` before the send (no audit, no send) and after it with the final state; metadata
   has length, last 4 digits, state and client_id only.
 
@@ -134,4 +141,4 @@ existing 1:1 chat (`@c.us`, not internal/ignored numbers) from the institute sen
 recognition, JSON validation and message composition, against the real
 migration in PGlite. No network calls and no WhatsApp messages.
 `npm run test:institute-wa-panel` — panel replies: validation, chat checks, idempotency, timeout/failure, rate limits
-and webhook echo dedupe.
+and webhook echo dedupe, using the real adapters over a minimal PostgREST-like builder on PGlite.

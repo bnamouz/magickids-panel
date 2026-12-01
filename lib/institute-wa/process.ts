@@ -28,10 +28,13 @@ export interface Store {
   pause(chat_phone: string, until: Date, reason: 'staff_takeover' | 'manual'): Promise<void>;
   flag(chat_phone: string, reason: string): Promise<void>;
   reserve(args: { chat_phone: string; body: string; mode: 'shadow' | 'on'; type: string; chatCap: number; globalCap: number; windowMinutes: number; meta: Record<string, unknown> }): Promise<ReserveResult>;
-  /** Matches the message_create echo of a panel reply (lib/institute-wa/panel-reply.ts) to its row: by the
-   *  'mkpanel-' referenceId, else by body among unmatched panel rows of the last 30 minutes. Records the provider id
-   *  on that row (so the echo is never stored twice) and confirms it as sent. null: not a panel reply. */
-  matchPanel?(e: { chat_phone: string; provider_id: string; reference_id: string | null; body: string }): Promise<{ result: 'matched'; was: string } | { result: 'duplicate' } | null>;
+  /** Matches the message_create echo of a panel reply (lib/institute-wa/panel-reply.ts) to its row: by its
+   *  'mkpanel-' referenceId, or, only for an event with no referenceId, by identical body among panel rows handed to
+   *  the provider in the last 3 minutes. Never matches a row that was not sent (pre-send failure). Records the
+   *  provider id on that row (the echo is never stored twice) and confirms it as sent. null: handle as staff typing. */
+  matchPanel?(e: { chat_phone: string; provider_id: string; reference_id: string | null; body: string }): Promise<{ result: 'matched'; was: string; by: 'reference' | 'body' } | { result: 'duplicate' } | null>;
+  /** Takeover pause until at least `until`; a longer pause is kept. */
+  ensurePause?(chat_phone: string, until: Date): Promise<void>;
 }
 export type Sender = (args: { toPhone: string; body: string; referenceId: string }) => Promise<{ ok: boolean; id?: string; error?: string }>;
 export type Model = (messages: ReturnType<typeof buildMessages>) => Promise<ModelReply | null>;
@@ -51,8 +54,12 @@ export async function processEvent(e: WaEvent, deps: { store: Store; send: Sende
     const panel = store.matchPanel ? await store.matchPanel({ chat_phone: e.chatPhone, provider_id: e.providerId!, reference_id: e.referenceId, body: e.body }) : null;
     if (panel?.result === 'duplicate') return { action: 'duplicate' };
     if (panel?.result === 'matched') {
-      // The panel recorded a failure and lifted its pause, but the echo proves it was delivered: take over now.
-      if (panel.was === 'failed') await store.pause(e.chatPhone, new Date(now().getTime() + config.takeoverHours * 3600_000), 'staff_takeover');
+      // A body-only match could also be an identical message typed on the phone, and a recorded failure may have
+      // lifted the panel's pause: in both cases make sure the bot is silenced (never shortening a longer pause).
+      if (panel.by === 'body' || panel.was === 'failed') {
+        const until = new Date(now().getTime() + config.takeoverHours * 3600_000);
+        if (store.ensurePause) await store.ensurePause(e.chatPhone, until); else await store.pause(e.chatPhone, until, 'staff_takeover');
+      }
       return { action: 'panel_echo' };
     }
     const recent = await store.recentBot(e.chatPhone, 30);

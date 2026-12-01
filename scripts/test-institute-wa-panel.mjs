@@ -33,90 +33,104 @@ let seq = 0;
 const input = (o = {}) => p.replySchema.parse({ chat_phone: FAMILY, action: 'reply', text: 'שלום, כאן נוואל מהמכון.', client_id: uuid(++seq), ...o });
 const cfg = (over = {}) => ({ ...g.readConfig({}), mode: 'on', ...over });
 
+// Minimal supabase-js query builder over PGlite, so the REAL adapters (lib/institute-wa/panel-store.ts and
+// lib/institute-wa/store.ts) run against the real migrations. Timestamps come back as full-precision ISO strings like
+// PostgREST. Covers only the calls those adapters make.
+function fakeSupabase(pg) {
+  const TS = { 1184: (v) => v.replace(' ', 'T').replace(/\+00(:00)?$/, 'Z') };
+  const run = async (sql, params) => (await pg.query(sql, params, { parsers: TS })).rows;
+  const col = (c) => c.replace(/^(\w+)->>(\w+)$/, "$1->>'$2'");
+  const builder = (table) => {
+    const st = { op: 'select', cols: '*', where: [], params: [], order: '', limit: '', single: null, head: false, ret: null, values: null, conflict: null };
+    const p = (v) => { st.params.push(v && typeof v === 'object' && !Array.isArray(v) ? JSON.stringify(v) : v); return `$${st.params.length}`; };
+    const cond = (c, op, v) => op === 'is' ? `${col(c)} is null` : `${col(c)} ${{ eq: '=', neq: '<>', lt: '<', gte: '>=' }[op]} ${p(v)}`;
+    const b = {
+      select(cols = '*', opts = {}) { if (st.op === 'select') { st.cols = cols; st.head = !!opts.head; } else st.ret = cols; return b; },
+      insert(v) { st.op = 'insert'; st.values = v; return b; },
+      upsert(v, o) { st.op = 'insert'; st.values = v; st.conflict = o.onConflict; return b; },
+      update(v) { st.op = 'update'; st.values = v; return b; },
+      eq(c, v) { st.where.push(cond(c, 'eq', v)); return b; },
+      neq(c, v) { st.where.push(cond(c, 'neq', v)); return b; },
+      lt(c, v) { st.where.push(cond(c, 'lt', v)); return b; },
+      gte(c, v) { st.where.push(cond(c, 'gte', v)); return b; },
+      is(c) { st.where.push(cond(c, 'is')); return b; },
+      in(c, v) { st.where.push(`${col(c)} = any(${p(v)})`); return b; },
+      or(str) { st.where.push('(' + str.split(',').map((part) => { const [c, op, ...rest] = part.split('.'); return op === 'is' ? cond(c, 'is') : cond(c, op, rest.join('.')); }).join(' or ') + ')'); return b; },
+      order(c, o = {}) { st.order = ` order by ${col(c)} ${o.ascending === false ? 'desc' : 'asc'}`; return b; },
+      limit(n) { st.limit = ` limit ${Number(n)}`; return b; },
+      maybeSingle() { st.single = 'maybe'; return b; },
+      single() { st.single = 'one'; return b; },
+      then(res, rej) { return exec().then(res, rej); },
+    };
+    const where = () => st.where.length ? ` where ${st.where.join(' and ')}` : '';
+    async function exec() {
+      try {
+        let rows;
+        if (st.op === 'select' && st.head) return { data: null, count: (await run(`select count(*)::int n from ${table}${where()}`, st.params))[0].n, error: null };
+        if (st.op === 'select') rows = await run(`select ${st.cols} from ${table}${where()}${st.order}${st.limit}`, st.params);
+        else if (st.op === 'insert') {
+          const keys = Object.keys(st.values), vals = keys.map((k) => p(st.values[k]));
+          const up = st.conflict ? ` on conflict (${st.conflict}) do update set ${keys.map((k) => `${k}=excluded.${k}`).join(',')}` : '';
+          rows = await run(`insert into ${table}(${keys.join(',')}) values(${vals.join(',')})${up}${st.ret ? ` returning ${st.ret}` : ''}`, st.params);
+        } else {
+          const sets = Object.keys(st.values).map((k) => `${k}=${p(st.values[k])}`).join(',');
+          rows = await run(`update ${table} set ${sets}${where()}${st.ret ? ` returning ${st.ret}` : ''}`, st.params);
+        }
+        if (st.single === 'one') return rows.length === 1 ? { data: rows[0], error: null } : { data: null, error: { code: 'PGRST116' } };
+        if (st.single === 'maybe') return { data: rows[0] ?? null, error: null };
+        return { data: st.op === 'select' || st.ret ? rows : null, error: null };
+      } catch (e) { return { data: null, error: { code: e.code, message: e.message } }; }
+    }
+    return b;
+  };
+  return {
+    from: builder,
+    async rpc(name, args) {
+      const keys = Object.keys(args), ps = keys.map((k) => (args[k] && typeof args[k] === 'object' ? JSON.stringify(args[k]) : args[k]));
+      try { return { data: (await run(`select ${name}(${keys.map((k, i) => `${k} => $${i + 1}`).join(',')}) r`, ps))[0].r, error: null }; }
+      catch (e) { return { data: null, error: { code: e.code } }; }
+    },
+  };
+}
+const { panelStore } = compile('lib/institute-wa/panel-store.ts');
+const { supabaseStore } = compile('lib/institute-wa/store.ts');
+
 async function setup() {
   const pg = new PGlite();
-  await pg.exec('create role anon; create role authenticated; create role service_role;');
+  await pg.exec("set timezone to 'UTC'; create role anon; create role authenticated; create role service_role;");
   await pg.exec(fs.readFileSync(path.join(root, 'supabase/migrations/20261120120000_institute_whatsapp_bot.sql'), 'utf8'));
   await pg.exec(fs.readFileSync(path.join(root, 'supabase/migrations/20261126090000_institute_wa_burst_guard.sql'), 'utf8'));
-  await pg.exec(`create table audit_log (id uuid primary key default gen_random_uuid(), actor_id uuid, actor_type text, action text, entity_type text, entity_id uuid, metadata jsonb, created_at timestamptz default now());`);
+  await pg.exec(`create table audit_log (id uuid primary key default gen_random_uuid(), actor_id uuid, actor_type text, action text, entity_type text, entity_id uuid, metadata jsonb, created_at timestamptz default clock_timestamp());`);
   const q = async (sql, params = []) => (await pg.query(sql, params)).rows;
-  const iso = (v) => v?.toISOString?.() ?? v ?? null;
+  const db = fakeSupabase(pg);
   const fails = new Set();
+  const real = panelStore(db);
+  const hooks = {};
   const panel = {
-    async chat(c) { const [r] = await q('select chat_phone,chat_id,paused_until,paused_reason from institute_wa_chats where chat_phone=$1', [c]); return r ? { ...r, paused_until: iso(r.paused_until) } : null; },
-    async byReference(ref) { return (await q('select id,status from institute_wa_messages where reference_id=$1', [ref]))[0] ?? null; },
-    async countRecent(by, since) {
-      const [r] = 'chat_phone' in by
-        ? await q("select count(*)::int n from institute_wa_messages where direction='staff' and meta->>'via'='panel' and created_at>=$2 and chat_phone=$1", [by.chat_phone, since.toISOString()])
-        : await q("select count(*)::int n from institute_wa_messages where direction='staff' and meta->>'via'='panel' and created_at>=$2 and meta->>'staff_id'=$1", [by.staff_id, since.toISOString()]);
-      return r.n;
-    },
-    async insert(row) {
-      if (fails.has('insert')) throw new Error('insert_failed');
-      try {
-        const [m] = await q("insert into institute_wa_messages(chat_phone,direction,status,reference_id,body,type,mode,meta) values($1,'staff','sending',$2,$3,'chat',$4,$5) returning id", [row.chat_phone, row.reference_id, row.body, row.mode, row.meta]);
-        return { status: 'ok', id: m.id };
-      } catch (e) { if (e.code === '23505') return { status: 'duplicate' }; throw e; }
-    },
-    async audit(row) {
-      if (fails.has('audit')) return false;
-      await q("insert into audit_log(actor_id,actor_type,action,entity_type,entity_id,metadata) values($1,'user','institute_wa_staff_reply','institute_wa_message',$2,$3)", [row.actor_id, row.message_id, row.metadata]);
-      return true;
-    },
-    async finish(id, patch, only) {
-      const r = await q(`update institute_wa_messages set status=$2, send_id=coalesce($3,send_id), meta=coalesce($4,meta) where id=$1 ${only ? "and status='sending'" : ''} returning status`, [id, patch.status, patch.send_id ?? null, patch.meta ?? null]);
-      return r.length ? patch.status : (await q('select status from institute_wa_messages where id=$1', [id]))[0]?.status ?? null;
-    },
-    async setPause(c, patch) {
-      if (fails.has('pause')) throw new Error('pause_failed');
-      const sets = Object.keys(patch).map((k, i) => `${k}=$${i + 2}`).join(',');
-      await q(`update institute_wa_chats set ${sets} where chat_phone=$1`, [c, ...Object.values(patch)]);
-    },
-    async restorePause(c, ours, prev) { await q('update institute_wa_chats set paused_until=$2, paused_reason=$3 where chat_phone=$1 and paused_until=$4', [c, prev.paused_until, prev.paused_reason, ours]); },
-    async markHandled(c, s, at) { await q('update institute_wa_chats set needs_staff=false, handled_at=$3, handled_by=$2 where chat_phone=$1', [c, s, at]); },
+    ...real,
+    async chat(c) { const r = await real.chat(c); if (hooks.afterChat) { const h = hooks.afterChat; hooks.afterChat = null; await h(); } return r; },
+    async insert(row) { if (fails.has('insert')) throw new Error('insert_failed'); return real.insert(row); },
+    async audit(row) { return fails.has('audit') ? false : real.audit(row); },
+    async takePause(...a) { if (fails.has('pause')) throw new Error('pause_failed'); return real.takePause(...a); },
   };
-  // Webhook store (same SQL semantics as lib/institute-wa/store.ts), including the panel echo match.
-  const store = {
-    async claim(row) {
-      const prev = (await q('select chat_phone,paused_until,needs_staff,language from institute_wa_chats where chat_phone=$1', [row.chat_phone]))[0] ?? null;
-      await q(`insert into institute_wa_chats(chat_phone,chat_id,name,last_inbound_at) values($1,$2,nullif($3,''),case when $4='inbound' then now() end)
-        on conflict(chat_phone) do update set last_inbound_at=coalesce(excluded.last_inbound_at,institute_wa_chats.last_inbound_at)`, [row.chat_phone, row.chat_id, row.name, row.direction]);
-      try {
-        const [m] = await q('insert into institute_wa_messages(chat_phone,direction,status,provider_id,body,type,mode,meta) values($1,$2,$3,$4,$5,$6,$7,$8) returning id', [row.chat_phone, row.direction, row.status, row.provider_id, row.body, row.type, row.mode, row.meta]);
-        return { status: 'claimed', id: m.id, previous: prev && { ...prev, paused_until: iso(prev.paused_until) } };
-      } catch (e) { if (e.code === '23505') return { status: 'duplicate' }; throw e; }
-    },
-    recentBot: (c) => q("select id,reference_id,body from institute_wa_messages where chat_phone=$1 and direction='bot' and created_at>now()-interval '30 minutes'", [c]),
-    async updateMessage(id, x) { await q('update institute_wa_messages set status=coalesce($2,status), send_id=coalesce($3,send_id), meta=meta||$4 where id=$1', [id, x.status ?? null, x.send_id ?? null, x.meta ?? {}]); },
-    history: (c, n, ex) => q("select direction,body,status from (select * from institute_wa_messages where chat_phone=$1 and id<>$3 and direction in ('inbound','bot','staff') order by created_at desc limit $2) x order by created_at", [c, n, ex]),
-    async pause(c, until, reason) { await q('update institute_wa_chats set paused_until=$2, paused_reason=$3 where chat_phone=$1', [c, until.toISOString(), reason]); },
-    async flag(c, reason) { await q('update institute_wa_chats set needs_staff=true, staff_reason=$2 where chat_phone=$1', [c, reason]); },
-    async reserve(a) { return (await q('select institute_wa_reserve_reply($1,$2,$3,$4,$5,$6,$7,$8) as r', [a.chat_phone, a.body, a.mode, a.type, a.chatCap, a.globalCap, a.windowMinutes, a.meta]))[0].r; },
-    async matchPanel(e) {
-      let row;
-      if (e.reference_id?.startsWith(p.PANEL_REF_PREFIX)) row = (await q("select id,provider_id,status from institute_wa_messages where reference_id=$1 and chat_phone=$2 and direction='staff'", [e.reference_id, e.chat_phone]))[0];
-      else if (e.body) {
-        const same = (await q("select id,provider_id,status,body from institute_wa_messages where chat_phone=$1 and direction='staff' and meta->>'via'='panel' and provider_id is null and created_at>now()-interval '30 minutes' order by created_at", [e.chat_phone])).filter(m => p.samePanelBody(m.body, e.body));
-        row = same.find(m => m.status !== 'failed') ?? same[0];
-      }
-      if (!row) return null;
-      if (row.provider_id) return { result: 'duplicate' };
-      try {
-        const up = await q("update institute_wa_messages set provider_id=$2, status='sent', meta=meta||'{\"echo_confirmed\":true}' where id=$1 and provider_id is null returning id", [row.id, e.provider_id]);
-        return up.length ? { result: 'matched', was: row.status } : { result: 'duplicate' };
-      } catch (err) { if (err.code === '23505') return { result: 'duplicate' }; throw err; }
-    },
-  };
-  await q("insert into institute_wa_chats(chat_phone,chat_id,name,needs_staff) values($1,$2,'הורה',true)", [FAMILY, `${FAMILY}@c.us`]);
+  const store = supabaseStore(db);
+  await q("insert into institute_wa_chats(chat_phone,chat_id,name,needs_staff,staff_flagged_at) values($1,$2,'הורה',true,now())", [FAMILY, `${FAMILY}@c.us`]);
   const sent = [];
   let behaviour = 'ok';
-  const send = async (m) => { sent.push(m); if (behaviour === 'timeout') return { ok: false, error: 'send_uncertain' }; if (behaviour === 'fail') return { ok: false, error: 'provider_rejected' }; return { ok: true, id: String(5000 + sent.length) }; };
-  const deps = (over = {}) => ({ store: panel, send, config: cfg(), now: () => NOW, ...over });
+  const send = async (m) => {
+    sent.push(m);
+    if (hooks.duringSend) { const h = hooks.duringSend; hooks.duringSend = null; await h(); }
+    if (behaviour === 'timeout') return { ok: false, error: 'send_uncertain' };
+    if (behaviour === 'fail') return { ok: false, error: 'provider_rejected' };
+    return { ok: true, id: String(5000 + sent.length) };
+  };
+  const deps = (over = {}) => ({ store: panel, send, config: cfg(), now: () => new Date(), ...over });
   const modelCalls = [];
-  const wdeps = { store, send: async (m) => { sent.push({ ...m, bot: true }); return { ok: true, id: 'b' }; }, model: async (m) => { modelCalls.push(m); return { reply: 'תשובת בוט', link_keys: [], needs_staff: false, reason: '' }; }, config: cfg(), now: () => NOW };
+  const wdeps = { store, send: async (m) => { sent.push({ ...m, bot: true }); return { ok: true, id: 'b' }; }, model: async (m) => { modelCalls.push(m); return { reply: 'תשובת בוט', link_keys: [], needs_staff: false, reason: '' }; }, config: cfg(), now: () => new Date() };
   const chat = async () => (await q('select * from institute_wa_chats where chat_phone=$1', [FAMILY]))[0];
-  return { q, panel, store, sent, deps, wdeps, modelCalls, chat, fails, setSend: (b) => { behaviour = b; } };
+  return { q, panel, store, sent, deps, wdeps, modelCalls, chat, fails, hooks, setSend: (b) => { behaviour = b; } };
 }
+const hoursFromNow = (d, h) => Math.abs(new Date(d).getTime() - Date.now() - h * 3600_000) < 60_000;
 const echo = (o = {}) => g.parseEvent({ event_type: 'message_create', instanceId: '173060', referenceId: o.referenceId, data: { id: o.id ?? `true_${FAMILY}@c.us_${++seq}`, from: '972544020043@c.us', to: `${FAMILY}@c.us`, author: '', type: 'chat', body: o.body ?? '', fromMe: true } });
 
 test('validation: text length, control characters, marker, client_id, strict keys', () => {
@@ -152,9 +166,9 @@ test('sent: row, takeover 12h, last_outbound_at, handled, audit without body or 
   assert.deepEqual([m.direction, m.status, m.send_id, m.body], ['staff', 'sent', '5001', i.text]);
   assert.deepEqual(m.meta, { via: 'panel', staff_id: STAFF.id, staff_name: 'נוואל', client_id: i.client_id, mark_handled: true });
   const c = await t.chat();
-  assert.equal(c.paused_until.toISOString(), '2026-11-17T22:00:00.000Z');
+  assert.ok(hoursFromNow(c.paused_until, 12));
   assert.equal(c.paused_reason, 'staff_takeover');
-  assert.equal(c.last_outbound_at.toISOString(), NOW.toISOString());
+  assert.ok(c.last_outbound_at && Date.now() - c.last_outbound_at.getTime() < 60_000);
   assert.deepEqual([c.needs_staff, c.handled_by], [false, STAFF.id]);
   const audits = await t.q('select actor_id,actor_type,action,entity_type,entity_id,metadata from audit_log order by created_at');
   assert.deepEqual(audits.map(a => a.metadata.state), ['sending', 'sent']);
@@ -167,11 +181,49 @@ test('sent: row, takeover 12h, last_outbound_at, handled, audit without body or 
 
 test('a longer manual pause is never shortened; mark_handled false leaves the flag', async () => {
   const t = await setup();
-  await t.q("update institute_wa_chats set paused_until='2026-11-24T10:00:00Z', paused_reason='manual' where chat_phone=$1", [FAMILY]);
+  await t.q("update institute_wa_chats set paused_until=now()+interval '7 days', paused_reason='manual' where chat_phone=$1", [FAMILY]);
+  const before = (await t.chat()).paused_until.getTime();
   const r = await p.sendPanelReply(input(), STAFF, t.deps());
   assert.equal(r.body.state, 'sent'); assert.equal(r.body.handled, false);
   const c = await t.chat();
-  assert.deepEqual([c.paused_until.toISOString(), c.paused_reason, c.needs_staff], ['2026-11-24T10:00:00.000Z', 'manual', true]);
+  assert.deepEqual([c.paused_until.getTime(), c.paused_reason, c.needs_staff], [before, 'manual', true]);
+});
+
+test('pause CAS: a manual pause set after the chat was read is not overwritten by the stale snapshot', async () => {
+  const t = await setup();
+  // Longer manual pause appears between the read and the takeover write: it is kept.
+  t.hooks.afterChat = () => t.q("update institute_wa_chats set paused_until=now()+interval '7 days', paused_reason='manual' where chat_phone=$1", [FAMILY]);
+  assert.equal((await p.sendPanelReply(input(), STAFF, t.deps())).body.state, 'sent');
+  let c = await t.chat();
+  assert.equal(c.paused_reason, 'manual'); assert.ok(hoursFromNow(c.paused_until, 24 * 7));
+  // Shorter manual pause appears: we extend it, and a definitive failure restores exactly that manual pause.
+  await t.q("update institute_wa_chats set paused_until=null, paused_reason=null where chat_phone=$1", [FAMILY]);
+  t.hooks.afterChat = () => t.q("update institute_wa_chats set paused_until=now()+interval '1 hour', paused_reason='manual' where chat_phone=$1", [FAMILY]);
+  t.setSend('fail');
+  assert.equal((await p.sendPanelReply(input(), STAFF, t.deps())).http, 502);
+  c = await t.chat();
+  assert.equal(c.paused_reason, 'manual'); assert.ok(hoursFromNow(c.paused_until, 1));
+});
+
+test('pause ownership: a failed reply does not lift the pause of a concurrent successful reply', async () => {
+  const t = await setup();
+  await t.q("update institute_wa_chats set paused_until=null, paused_reason=null where chat_phone=$1", [FAMILY]);
+  let release; const gate = new Promise((r) => { release = r; });
+  const failing = async (m) => { t.sent.push(m); await gate; return { ok: false, error: 'provider_rejected' }; };
+  const A = p.sendPanelReply(input(), STAFF, t.deps({ send: failing }));
+  await new Promise((r) => setTimeout(r, 50)); // A holds its pause and is waiting on the provider
+  const B = await p.sendPanelReply(input(), STAFF, t.deps());
+  assert.equal(B.body.state, 'sent');
+  release();
+  assert.equal((await A).http, 502);
+  const c = await t.chat();
+  assert.equal(c.paused_reason, 'staff_takeover'); assert.ok(hoursFromNow(c.paused_until, 12));
+  // otherActive alone also keeps the pause even when paused_until still equals ours.
+  const sp = { ...t.panel, otherActive: async () => true };
+  await t.q("update institute_wa_chats set paused_until=null, paused_reason=null where chat_phone=$1", [FAMILY]);
+  t.setSend('fail');
+  assert.equal((await p.sendPanelReply(input(), STAFF, t.deps({ store: sp }))).http, 502);
+  assert.equal((await t.chat()).paused_reason, 'staff_takeover');
 });
 
 test('unknown or non-repliable chats: 404 and nothing sent', async () => {
@@ -225,6 +277,21 @@ test('failure → 502: row failed, pause restored, not handled; a sender excepti
   assert.equal(x.body.state, 'uncertain');
 });
 
+test('mark_handled is skipped when a family message or new flag arrived during the send', async () => {
+  const t = await setup();
+  t.hooks.duringSend = async () => {
+    const fam = g.parseEvent({ event_type: 'message_received', instanceId: '173060', data: { id: 'false_fam_during', from: `${FAMILY}@c.us`, to: '972544020043@c.us', type: 'chat', body: 'עוד שאלה', fromMe: false } });
+    assert.deepEqual(await processEvent(fam, t.wdeps), { action: 'skipped', reason: 'paused' });
+  };
+  const r = await p.sendPanelReply(input({ mark_handled: true }), STAFF, t.deps());
+  assert.deepEqual([r.body.state, r.body.handled], ['sent', false]);
+  const c = await t.chat();
+  assert.deepEqual([c.needs_staff, c.handled_at], [true, null]);
+  assert.equal((await t.q("select metadata->>'handled' h from audit_log order by created_at desc limit 1"))[0].h, 'false');
+  // Unchanged chat: handled.
+  assert.equal((await p.sendPanelReply(input({ mark_handled: true }), STAFF, t.deps())).body.handled, true);
+});
+
 test('no audit, no send; pause failure, no send', async () => {
   const t = await setup();
   t.fails.add('audit');
@@ -238,60 +305,91 @@ test('no audit, no send; pause failure, no send', async () => {
   assert.equal(t.sent.length, 0);
 });
 
-test('rate limit: 20 per chat per hour, 120 per staff per hour; duplicate retry is not limited', async () => {
+test('rate limit (best effort): 20 per chat per hour, 120 per staff per hour; duplicate retry is not limited', async () => {
   const t = await setup();
   let last;
   for (let i = 0; i < 20; i++) { last = input(); assert.equal((await p.sendPanelReply(last, STAFF, t.deps())).body.state, 'sent'); }
   assert.deepEqual(await p.sendPanelReply(input(), STAFF, t.deps()), { http: 429, body: { error: 'rate_limited' } });
   assert.equal((await p.sendPanelReply(last, STAFF, t.deps())).body.state, 'duplicate');
   assert.equal(t.sent.length, 20);
-  // Per staff: 120 rows by this staff member in the last hour across other chats.
-  await t.q("insert into institute_wa_chats(chat_phone,chat_id) values('972507654321','972507654321@c.us')");
-  await t.q("insert into institute_wa_chats(chat_phone,chat_id) values('972500000001','972500000001@c.us')");
+  await t.q("insert into institute_wa_chats(chat_phone,chat_id) values('972507654321','972507654321@c.us'), ('972500000001','972500000001@c.us')");
   await t.q(`insert into institute_wa_messages(chat_phone,direction,status,body,type,mode,meta) select '972500000001','staff','sent','x','chat','on',$1 from generate_series(1,100)`, [{ via: 'panel', staff_id: STAFF.id }]);
   assert.deepEqual(await p.sendPanelReply(input({ chat_phone: '972507654321' }), STAFF, t.deps()), { http: 429, body: { error: 'rate_limited' } });
   assert.equal((await p.sendPanelReply(input({ chat_phone: '972507654321' }), { id: '22222222-2222-4222-8222-222222222222', full_name: 'אחר' }, t.deps())).body.state, 'sent');
 });
 
-test('webhook echo of a panel reply: one row, no bot reply, no extra takeover; redelivery is a duplicate', async () => {
+test('webhook echo by reference: one row, no bot reply; redelivery and the received twin are duplicates', async () => {
   const t = await setup();
   const i = input();
   const r = await p.sendPanelReply(i, STAFF, t.deps());
-  const pausedBefore = (await t.chat()).paused_until.toISOString();
+  const pausedBefore = (await t.chat()).paused_until.getTime();
   const e = echo({ referenceId: p.panelReference(i.client_id), body: i.text });
   assert.deepEqual(await processEvent(e, t.wdeps), { action: 'panel_echo' });
   assert.deepEqual(await processEvent(e, t.wdeps), { action: 'duplicate' });
-  // message_received twin with the same provider id
   assert.deepEqual(await processEvent({ ...e, event: 'message_received' }, t.wdeps), { action: 'duplicate' });
   const rows = await t.q('select id,direction,status,provider_id,meta from institute_wa_messages');
   assert.equal(rows.length, 1);
-  assert.deepEqual([rows[0].id, rows[0].status, rows[0].provider_id, rows[0].meta.echo_confirmed], [r.body.message_id, 'sent', e.providerId, true]);
-  assert.equal((await t.chat()).paused_until.toISOString(), pausedBefore);
+  assert.deepEqual([rows[0].id, rows[0].status, rows[0].provider_id, rows[0].meta.echo_confirmed], [r.body.message_id, 'sent', e.providerId, 'reference']);
+  assert.equal((await t.chat()).paused_until.getTime(), pausedBefore);
   assert.equal(t.modelCalls.length, 0);
   assert.equal(t.sent.filter(m => m.bot).length, 0);
-  // The family answers during the takeover: logged and flagged, the bot stays silent.
   const fam = g.parseEvent({ event_type: 'message_received', instanceId: '173060', data: { id: 'false_fam_1', from: `${FAMILY}@c.us`, to: '972544020043@c.us', type: 'chat', body: 'תודה', fromMe: false } });
   assert.deepEqual(await processEvent(fam, t.wdeps), { action: 'skipped', reason: 'paused' });
   assert.equal(t.modelCalls.length, 0);
 });
 
-test('echo without referenceId is matched by body; uncertain becomes sent; phone-typed staff still takes over', async () => {
+test('body-only echo: only without any referenceId, within 3 minutes, and it always ensures takeover', async () => {
   const t = await setup();
   t.setSend('timeout');
   const i = input({ text: 'נחזור אליכם  היום.' });
   const r = await p.sendPanelReply(i, STAFF, t.deps());
   assert.equal(r.body.state, 'uncertain');
+  // A different reference (e.g. another panel feature's 'manual-…' send) with the same text is NOT this reply.
+  assert.equal((await processEvent(echo({ referenceId: 'manual-s123', body: 'נחזור אליכם היום.' }), t.wdeps)).action, 'staff_takeover');
+  assert.equal((await t.q('select status from institute_wa_messages where id=$1', [r.body.message_id]))[0].status, 'uncertain');
+  // Staff resumed the bot; then the echo without referenceId arrives: matched, and the bot is silenced again.
+  await t.q("update institute_wa_chats set paused_until=null, paused_reason=null where chat_phone=$1", [FAMILY]);
   assert.deepEqual(await processEvent(echo({ body: 'נחזור אליכם היום.' }), t.wdeps), { action: 'panel_echo' });
-  assert.equal((await t.q('select status from institute_wa_messages where id=$1', [r.body.message_id]))[0].status, 'sent');
+  const [m] = await t.q('select status, meta from institute_wa_messages where id=$1', [r.body.message_id]);
+  assert.deepEqual([m.status, m.meta.echo_confirmed], ['sent', 'body']);
+  let c = await t.chat();
+  assert.equal(c.paused_reason, 'staff_takeover'); assert.ok(hoursFromNow(c.paused_until, 12));
   assert.equal((await p.sendPanelReply(i, STAFF, t.deps())).body.prior_state, 'sent');
-  // A different text typed on the phone is a normal staff takeover row.
-  const phone = await processEvent(echo({ body: 'כתבתי מהטלפון' }), t.wdeps);
-  assert.equal(phone.action, 'staff_takeover');
-  const rows = await t.q("select direction,status,meta->>'via' via from institute_wa_messages order by created_at");
-  assert.deepEqual(rows.map(x => `${x.direction}:${x.status}:${x.via}`), ['staff:sent:panel', 'staff:received:null']);
+  // Body-only match keeps a longer manual pause.
+  t.setSend('ok');
+  const k = await p.sendPanelReply(input({ text: 'שאלה נוספת?' }), STAFF, t.deps());
+  await t.q("update institute_wa_messages set provider_id=null where id=$1", [k.body.message_id]);
+  await t.q("update institute_wa_chats set paused_until=now()+interval '7 days', paused_reason='manual' where chat_phone=$1", [FAMILY]);
+  assert.equal((await processEvent(echo({ body: 'שאלה נוספת?' }), t.wdeps)).action, 'panel_echo');
+  c = await t.chat();
+  assert.equal(c.paused_reason, 'manual'); assert.ok(hoursFromNow(c.paused_until, 24 * 7));
+  // Older than 3 minutes: an identical phone-typed message is a normal staff takeover row.
+  const old = await p.sendPanelReply(input({ text: 'ישן' }), STAFF, t.deps());
+  await t.q("update institute_wa_messages set created_at=now()-interval '4 minutes' where id=$1", [old.body.message_id]);
+  assert.equal((await processEvent(echo({ body: 'ישן' }), t.wdeps)).action, 'staff_takeover');
+  const rows = await t.q("select status, meta->>'via' via, body from institute_wa_messages where body in ('ישן','נחזור אליכם היום.') order by created_at");
+  assert.deepEqual(rows.map(x => `${x.status}:${x.via}`).sort(), ['received:null', 'received:null', 'sent:panel'].sort());
+  // Different text typed on the phone is a normal takeover row.
+  assert.equal((await processEvent(echo({ body: 'כתבתי מהטלפון' }), t.wdeps)).action, 'staff_takeover');
 });
 
-test('echo of a reply recorded as failed confirms it and takes over', async () => {
+test('never-sent rows (pre-send failures) are never confirmed by an echo', async () => {
+  const t = await setup();
+  t.fails.add('audit');
+  const i = input({ text: 'לא נשלח' });
+  assert.equal((await p.sendPanelReply(i, STAFF, t.deps())).http, 503);
+  t.fails.clear();
+  await t.q("update institute_wa_chats set paused_until=null, paused_reason=null where chat_phone=$1", [FAMILY]);
+  // Reference branch: falls through to the normal staff path.
+  assert.equal((await processEvent(echo({ referenceId: p.panelReference(i.client_id), body: 'לא נשלח' }), t.wdeps)).action, 'staff_takeover');
+  // Body branch: also not matched.
+  assert.equal((await processEvent(echo({ body: 'לא נשלח' }), t.wdeps)).action, 'staff_takeover');
+  const rows = await t.q("select status, meta->>'via' via, meta->>'error' e from institute_wa_messages order by created_at");
+  assert.deepEqual(rows.map(r => `${r.status}:${r.via}:${r.e}`), ['failed:panel:audit_failed', 'received:null:null', 'received:null:null']);
+  assert.equal((await t.chat()).paused_reason, 'staff_takeover');
+});
+
+test('echo of a reply recorded as a provider failure confirms it and takes over', async () => {
   const t = await setup();
   t.setSend('fail');
   const i = input();
@@ -302,6 +400,5 @@ test('echo of a reply recorded as failed confirms it and takes over', async () =
   const c = await t.chat();
   assert.equal(c.paused_reason, 'staff_takeover');
   assert.equal((await t.q('select status from institute_wa_messages'))[0].status, 'sent');
-  // An unknown mkpanel reference falls back to the normal staff path (recorded once, takeover).
   assert.equal((await processEvent(echo({ referenceId: 'mkpanel-ffffffffffffffffffffffffffffffff', body: 'אחר' }), t.wdeps)).action, 'staff_takeover');
 });

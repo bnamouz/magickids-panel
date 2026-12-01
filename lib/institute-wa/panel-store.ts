@@ -2,13 +2,16 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { PanelChat, PanelStore } from './panel-reply';
 
 const MSG = 'institute_wa_messages', CHAT = 'institute_wa_chats';
+/** Exact match on a nullable column (PostgREST needs `is` for null). Values are passed back exactly as read. */
+const eqOrNull = <Q extends { eq: (c: string, v: string) => Q; is: (c: string, v: null) => Q }>(q: Q, col: string, v: string | null): Q => (v == null ? q.is(col, null) : q.eq(col, v));
 
 /** Supabase (service role) implementation of the panel reply store. No schema changes: uses the existing
- *  unique reference_id for idempotency and meta (jsonb) for via/staff/client_id. */
+ *  unique reference_id for idempotency and meta (jsonb) for via/staff/client_id. Pause and handled writes are
+ *  compare-and-set on the live row. */
 export function panelStore(db: SupabaseClient): PanelStore {
   return {
     async chat(chat_phone) {
-      const r = await db.from(CHAT).select('chat_phone,chat_id,paused_until,paused_reason').eq('chat_phone', chat_phone).maybeSingle();
+      const r = await db.from(CHAT).select('chat_phone,chat_id,paused_until,paused_reason,last_inbound_at,staff_flagged_at').eq('chat_phone', chat_phone).maybeSingle();
       if (r.error) throw new Error('chat_read_failed');
       return (r.data as PanelChat | null) ?? null;
     },
@@ -50,17 +53,34 @@ export function panelStore(db: SupabaseClient): PanelStore {
       const cur = await db.from(MSG).select('status').eq('id', id).maybeSingle();
       return cur.data?.status ?? null;
     },
-    async setPause(chat_phone, patch) {
-      const r = await db.from(CHAT).update({ ...patch, updated_at: new Date().toISOString() }).eq('chat_phone', chat_phone);
+    async takePause(chat_phone, expected, ours) {
+      const q = eqOrNull(eqOrNull(db.from(CHAT).update({ paused_until: ours, paused_reason: 'staff_takeover', updated_at: new Date().toISOString() })
+        .eq('chat_phone', chat_phone), 'paused_until', expected.paused_until), 'paused_reason', expected.paused_reason);
+      const r = await q.select('chat_phone');
       if (r.error) throw new Error('pause_failed');
+      return !!r.data?.length;
     },
     async restorePause(chat_phone, ours, prev) {
-      const r = await db.from(CHAT).update({ ...prev, updated_at: new Date().toISOString() }).eq('chat_phone', chat_phone).eq('paused_until', ours);
+      const r = await db.from(CHAT).update({ ...prev, updated_at: new Date().toISOString() }).eq('chat_phone', chat_phone)
+        .eq('paused_until', ours).eq('paused_reason', 'staff_takeover');
       if (r.error) throw new Error('restore_failed');
     },
-    async markHandled(chat_phone, staff_id, at) {
-      const r = await db.from(CHAT).update({ needs_staff: false, handled_at: at, handled_by: staff_id, updated_at: at }).eq('chat_phone', chat_phone);
+    async otherActive(chat_phone, since, excludeId) {
+      const r = await db.from(MSG).select('id', { count: 'exact', head: true }).eq('chat_phone', chat_phone).eq('direction', 'staff')
+        .eq('meta->>via', 'panel').in('status', ['sending', 'sent', 'uncertain']).gte('created_at', since).neq('id', excludeId);
+      if (r.error) throw new Error('active_failed');
+      return (r.count ?? 0) > 0;
+    },
+    async touchOutbound(chat_phone, at) {
+      const r = await db.from(CHAT).update({ last_outbound_at: at, updated_at: new Date().toISOString() }).eq('chat_phone', chat_phone);
+      if (r.error) throw new Error('touch_failed');
+    },
+    async markHandled(chat_phone, staff_id, at, seen) {
+      const q = eqOrNull(eqOrNull(db.from(CHAT).update({ needs_staff: false, handled_at: at, handled_by: staff_id, updated_at: new Date().toISOString() })
+        .eq('chat_phone', chat_phone), 'last_inbound_at', seen.last_inbound_at), 'staff_flagged_at', seen.staff_flagged_at);
+      const r = await q.select('chat_phone');
       if (r.error) throw new Error('handled_failed');
+      return !!r.data?.length;
     },
   };
 }
