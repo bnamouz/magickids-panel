@@ -127,9 +127,13 @@ create table public.store_orders (
   expires_at timestamptz not null default now() + interval '24 hours',
   ready_at timestamptz, collected_at timestamptz, cancelled_at timestamptz,
   notified_at timestamptz, redacted_at timestamptz,
+  -- Confirmation retries (WhatsApp flag): rotated oldest-attempt-first, at most 5 attempts.
+  notify_attempts integer not null default 0 check (notify_attempts between 0 and 5), notify_last_at timestamptz,
   check (redacted_at is not null or (name is not null and phone is not null)),
   check (status <> 'paid' or paid_at is not null)
 );
+create index store_orders_notify on public.store_orders(notify_last_at nulls first, paid_at)
+  where notified_at is null and paid_at is not null;
 create index store_orders_admin on public.store_orders(created_at desc);
 create index store_orders_retention on public.store_orders(created_at) where redacted_at is null and paid_at is null;
 

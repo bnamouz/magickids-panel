@@ -12,8 +12,22 @@ export async function POST(req: NextRequest) {
   const a = await storeAdmin(req, true);
   if ('res' in a) return a.res;
   if (Number(req.headers.get('content-length') ?? 0) > MAX_IMAGE_BYTES + 64_000) return adminReply({ error: 'too_large' }, 413);
+  // Read at most the cap ourselves (Content-Length is not trusted), then parse the bounded copy.
   let form: FormData;
-  try { form = await req.formData(); } catch { return adminReply({ error: 'invalid' }, 400); }
+  try {
+    const cap = MAX_IMAGE_BYTES + 64_000, chunks: Uint8Array[] = [];
+    let size = 0;
+    const reader = req.body?.getReader();
+    if (!reader) return adminReply({ error: 'invalid' }, 400);
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > cap) { await reader.cancel().catch(() => null); return adminReply({ error: 'too_large' }, 413); }
+      chunks.push(value);
+    }
+    form = await new Response(new Blob(chunks as BlobPart[]), { headers: { 'content-type': req.headers.get('content-type') ?? '' } }).formData();
+  } catch { return adminReply({ error: 'invalid' }, 400); }
   const file = form.get('file'), productId = String(form.get('productId') ?? '');
   if (!(file instanceof Blob) || !/^[0-9a-f-]{36}$/.test(productId)) return adminReply({ error: 'invalid' }, 400);
   if (file.size > MAX_IMAGE_BYTES) return adminReply({ error: 'too_large' }, 413);

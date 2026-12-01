@@ -389,3 +389,16 @@ test('UPAY return sends a store order to the cookie-based page only when the coo
   const cancel = readFileSync('app/api/store/cancel-request/route.ts', 'utf8');
   assert.match(cancel, /storeServiceOpen\(\)/); assert.doesNotMatch(cancel, /storeEnabled/);
 });
+
+test('confirmation retries rotate and are capped; sensitive store pages are untracked and no-store', async () => {
+  const src = readFileSync('lib/store/reconcile.ts', 'utf8');
+  assert.match(src, /\.lt\('notify_attempts', 5\)\.order\('notify_last_at', \{ ascending: true, nullsFirst: true \}\)/);
+  assert.match(src, /\.in\('status', \['paid', 'ready'\]\)/);
+  const p = await product();
+  const r = await checkout([{ productId: p.id, qty: 1 }], 4990);
+  await assert.rejects(query('update store_orders set notify_attempts=6 where id=$1', [r.id]), /check constraint/);
+  const cfg = readFileSync('next.config.mjs', 'utf8');
+  for (const s of ['/store/cart', '/store/checkout', '/store/order', '/store/cancel']) assert.ok(cfg.includes(`'${s}'`), s);
+  assert.match(readFileSync('app/api/track/route.ts', 'utf8'), /store\\\/\(\?:cart\|checkout\|order\|cancel\)/);
+  assert.match(readFileSync('app/api/admin/store/products/image/route.ts', 'utf8'), /if \(size > cap\)/);
+});

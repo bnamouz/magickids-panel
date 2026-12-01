@@ -11,12 +11,12 @@ export function storePaidMessage(o: { number: string; total_agorot: number; lang
   return `תודה! התשלום על הזמנה ${o.number} (${total} כולל מע״מ) התקבל. נעדכן בהודעה כשההזמנה תהיה מוכנה לאיסוף מהמכון בשפרעם.`;
 }
 
-/** Off by default. One send per order (notifyOnce key + notified_at). Never sends for review/cancelled orders. */
+/** Off by default. One send per order (notifyOnce key + notified_at). Only for paid/ready orders; never for review/cancelled. */
 export async function notifyStorePaid(orderId: string) {
   if (!storeWhatsAppEnabled()) return 'disabled';
   const db = getSupabaseAdmin();
   const { data: o, error } = await db.from('store_orders').select('id,number,total_agorot,language,phone,status,notified_at').eq('id', orderId).maybeSingle();
-  if (error || !o || o.status !== 'paid' || o.notified_at || !o.phone) return 'skipped';
+  if (error || !o || !['paid', 'ready'].includes(o.status) || o.notified_at || !o.phone) return 'skipped';
   const r = await notifyOnce(`store-paid:${o.id}`, o.phone, storePaidMessage(o), { sender: 'institute' });
   // 'unknown'/'sending' are never retried automatically (notifyOnce contract); 'failed' may retry via reconcile.
   if (r === 'accepted' || r === 'unknown' || r === 'sending') await db.from('store_orders').update({ notified_at: new Date().toISOString() }).eq('id', o.id).is('notified_at', null);

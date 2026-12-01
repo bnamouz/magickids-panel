@@ -75,9 +75,18 @@ async function batch(outcome: { checked: number; errors: number; redacted: numbe
   ]);
   // Paid orders whose confirmation was lost (definite failure only) get one more try per run.
   if (storeWhatsAppEnabled()) {
-    const pending = await db().from('store_orders').select('id').eq('status', 'paid').is('notified_at', null).gt('paid_at', back(2 * DAY)).limit(5);
+    // Rotation: least recently attempted first; each attempt is recorded before sending, at most 5 per order,
+    // so a few permanently failing orders cannot starve the rest. Ready orders (staff moved on) still get it.
+    const pending = await db().from('store_orders').select('id,notify_attempts').in('status', ['paid', 'ready']).is('notified_at', null)
+      .gt('paid_at', back(2 * DAY)).lt('notify_attempts', 5).order('notify_last_at', { ascending: true, nullsFirst: true }).order('paid_at').limit(5);
     if (pending.error) outcome.errors++;
-    for (const o of pending.data ?? []) await notifyStorePaid(o.id).catch(() => { outcome.errors++; });
+    for (const o of (pending.data ?? []) as { id: string; notify_attempts: number }[]) {
+      const claim = await db().from('store_orders').update({ notify_attempts: o.notify_attempts + 1, notify_last_at: now.toISOString() })
+        .eq('id', o.id).eq('notify_attempts', o.notify_attempts).is('notified_at', null).select('id');
+      if (claim.error) { outcome.errors++; continue; }
+      if (!claim.data?.length) continue;
+      await notifyStorePaid(o.id).catch(() => { outcome.errors++; });
+    }
   }
   const redacted = await db().rpc('store_redact_orders', { p_checked: safeToRedact, p_verified_after: at });
   if (redacted.error) outcome.errors++; else outcome.redacted = Number(redacted.data ?? 0);
