@@ -127,7 +127,7 @@ export default function WhatsAppInboxReply({ chatPhone, needsStaff, pauseHours }
       <p id={`${id}-count`} className="text-end text-xs text-slate-600"><bdi dir="ltr">{draft.length.toLocaleString('en-US')} / 1,500</bdi> תווים</p>
     </div>
     <p id={`${id}-hint`} className="text-sm leading-relaxed text-slate-700">
-      ההודעה נשלחת מיד למשפחה ממספר המכון <bdi dir="ltr">054-402-0043</bdi>, והבוט מושהה בשיחה למשך {pauseHours === 1 ? 'שעה אחת' : `${pauseHours} שעות`} לפחות.
+      ההודעה נשלחת מיד למשפחה ממספר המכון <bdi dir="ltr" className="whitespace-nowrap">054-402-0043</bdi>, והבוט מושהה בשיחה למשך {pauseHours === 1 ? 'שעה אחת' : `${pauseHours} שעות`} לפחות.
     </p>
     {needsStaff && <label className="flex min-h-11 w-fit cursor-pointer items-center gap-2 text-sm font-medium text-slate-800">
       <input type="checkbox" checked={markHandled} disabled={sending} onChange={event => setMarkHandled(event.target.checked)}
