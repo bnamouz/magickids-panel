@@ -87,6 +87,7 @@ export function planImport(records, existing, opts = {}) {
  * Run with an adapter: { existing(): Promise<Map>, insert(rows), update(legacyId, patch), upload(path, bytes) → 'created'|'exists' }.
  * Images are uploaded before the rows that reference them.
  */
+export { restAdapter };
 export async function runImport(records, adapter, { readImage } = {}) {
   const existing = await adapter.existing();
   const plan = planImport(records, existing, { hasImage: readImage ? f => readImage(f, true) : undefined });
@@ -106,9 +107,10 @@ const count = p => ({ inserted: p.insert.length, refreshed: p.refresh.length, er
 /** Supabase REST adapter (service role). Used only by the CLI with --apply --owner-approved. */
 function restAdapter(url, key, bucket) {
   const h = { apikey: key, Authorization: `Bearer ${key}` };
-  const call = async (p, init = {}) => {
+  // Only a storage upload may answer 409 (object exists, kept as is); any other non-2xx aborts the run.
+  const call = async (p, init = {}, allow409 = false) => {
     const r = await fetch(`${url}${p}`, { ...init, headers: { ...h, ...(init.headers ?? {}) } });
-    if (!r.ok && r.status !== 409) throw Error(`${init.method ?? 'GET'} ${p.split('?')[0]} → ${r.status}`);
+    if (!r.ok && !(allow409 && r.status === 409)) throw Error(`${init.method ?? 'GET'} ${p.split('?')[0]} → ${r.status}`);
     return r;
   };
   return {
@@ -123,7 +125,7 @@ function restAdapter(url, key, bucket) {
       await call(`/rest/v1/store_products?legacy_id=eq.${encodeURIComponent(id)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Prefer: 'return=minimal' }, body: JSON.stringify(patch) });
     },
     async upload(p, bytes) {
-      const r = await call(`/storage/v1/object/${bucket}/${p}`, { method: 'POST', headers: { 'Content-Type': 'image/jpeg', 'x-upsert': 'false' }, body: bytes });
+      const r = await call(`/storage/v1/object/${bucket}/${p}`, { method: 'POST', headers: { 'Content-Type': 'image/jpeg', 'x-upsert': 'false' }, body: bytes }, true);
       return r.status === 409 ? 'exists' : 'created';
     },
   };

@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { PGlite } from '@electric-sql/pglite';
 import ts from 'typescript';
-import { buildRow, planImport, runImport, under3For } from './import-mks-catalog.mjs';
+import { buildRow, planImport, restAdapter, runImport, under3For } from './import-mks-catalog.mjs';
 
 const require = createRequire(import.meta.url);
 const pg = new PGlite();
@@ -367,4 +367,25 @@ test('store cannot be enabled while business or pickup details are TODO-OWNER', 
 test('customer-facing copy has no literal TODO-OWNER (placeholders only come from lib/store/business.ts)', () => {
   for (const f of ['components/store/store-copy.ts', 'components/store/store-terms-copy.ts'])
     assert.doesNotMatch(readFileSync(f, 'utf8'), /TODO-OWNER/, f);
+});
+
+test('import REST adapter: 409 is accepted only for an existing image, never for product writes', async () => {
+  const real = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => new Response('{}', { status: 409 });
+    const a = restAdapter('https://db.example.test', 'k', 'store-products');
+    assert.equal(await a.upload('products/x.jpg', jpg()), 'exists');
+    await assert.rejects(a.insert([{ slug: 'x' }]), /409/);
+    await assert.rejects(a.update('x', { ref_shop: 'y' }), /409/);
+    globalThis.fetch = async () => new Response('{}', { status: 500 });
+    await assert.rejects(a.upload('products/x.jpg', jpg()), /500/);
+  } finally { globalThis.fetch = real; }
+});
+
+test('UPAY return sends a store order to the cookie-based page only when the cookie is for that order', () => {
+  const src = readFileSync('app/api/payments/upay/return/route.ts', 'utf8');
+  assert.match(src, /storeMatch = !!storeOrder && orderSession\(req\) === storeOrder\.id && storeOrder\.upay_payment_id === r\.row\?\.id;/);
+  assert.match(src, /storeMatch \? '' : '&session=other'/);
+  const cancel = readFileSync('app/api/store/cancel-request/route.ts', 'utf8');
+  assert.match(cancel, /storeServiceOpen\(\)/); assert.doesNotMatch(cancel, /storeEnabled/);
 });

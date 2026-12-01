@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { recordCancelRequest } from '@/lib/store/cancel-request';
-import { STORE_HEADERS, storeEnabled } from '@/lib/store/flags';
+import { STORE_HEADERS, storeServiceOpen } from '@/lib/store/flags';
 import { ilMobile, readStoreJson, sameOrigin } from '@/lib/store/input';
 import { israeliId } from '@/lib/store/pii';
 import { budgetStore } from '@/lib/store/rate';
@@ -19,7 +19,7 @@ const reply = (b: unknown, status = 200) => NextResponse.json(b, { status, heade
 
 export async function POST(req: NextRequest) {
   if (!sameOrigin(req)) return reply({ error: 'forbidden' }, 403);
-  if (!storeEnabled()) return reply({ error: 'store_disabled' }, 404);
+  if (!storeServiceOpen()) return reply({ error: 'store_disabled' }, 404);
   let parsed: ReturnType<typeof body.safeParse>;
   try { parsed = body.safeParse(await readStoreJson(req, 2000)); } catch { return reply({ error: 'invalid' }, 400); }
   if (!parsed.success) return reply({ error: 'invalid' }, 400);

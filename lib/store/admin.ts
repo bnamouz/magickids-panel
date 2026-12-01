@@ -97,7 +97,8 @@ export async function adminRecheck(id: string, actor: string) {
     }
     await settleStore(pay);
   }
-  await db().from('audit_log').insert({ actor_id: actor, actor_type: 'user', action: 'store_order_rechecked', entity_type: 'store_order', entity_id: id, metadata: {} });
+  const audit = await db().from('audit_log').insert({ actor_id: actor, actor_type: 'user', action: 'store_order_rechecked', entity_type: 'store_order', entity_id: id, metadata: {} });
+  if (audit.error) throw Error('db_write');
   return adminOrderDetail(id);
 }
 export async function adminSetStatus(id: string, actor: string, status: 'ready' | 'collected' | 'cancelled') {

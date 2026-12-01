@@ -23,8 +23,10 @@ export async function POST(req: NextRequest) {
     if (!p.data) return adminReply({ error: 'not_found' }, 404);
     const stem = `${(p.data.slug as string).slice(0, 60)}-${randomBytes(4).toString('hex')}`;
     const r = await uploadProductImage(new Uint8Array(await file.arrayBuffer()), stem);
-    await getSupabaseAdmin().from('audit_log').insert({ actor_id: a.actor, actor_type: 'user', action: 'store_product_image_uploaded',
+    const audit = await getSupabaseAdmin().from('audit_log').insert({ actor_id: a.actor, actor_type: 'user', action: 'store_product_image_uploaded',
       entity_type: 'store_product', entity_id: productId, metadata: { path: r.path } });
+    // Fail closed: without the audit row the path is not returned, so it cannot be attached to a product.
+    if (audit.error) throw Error('audit_failed');
     return adminReply(r);
   } catch (e) {
     const m = (e as Error).message;
