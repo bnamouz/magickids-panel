@@ -24,10 +24,14 @@ export function AdminNotice({ children, kind = 'info' }: { children: ReactNode; 
   return <p className={`rounded-lg p-3 text-sm ${kind === 'error' ? 'bg-red-50 text-red-950' : kind === 'success' ? 'bg-emerald-50 text-emerald-950' : 'bg-slate-100 text-slate-800'}`} role={kind === 'error' ? 'alert' : 'status'}>{children}</p>;
 }
 
+export class AdminStoreError extends Error {
+  constructor(code: string, public readonly details: unknown) { super(code); }
+}
+
 export async function adminStoreApi<T>(path: string, init?: RequestInit): Promise<T> {
   const r = await fetch(`/api/admin/store${path}`, { cache: 'no-store', credentials: 'same-origin', ...init });
   const data = await r.json().catch(() => null);
-  if (!r.ok || !data) throw new Error(data?.error || 'request_failed');
+  if (!r.ok || !data) throw new AdminStoreError(data?.error || 'request_failed', data);
   return data;
 }
 

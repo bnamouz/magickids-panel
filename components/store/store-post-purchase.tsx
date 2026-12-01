@@ -5,7 +5,7 @@ import { ORDER_NUMBER_RE, ORDER_STATUSES, type OrderView, type StoreLang } from 
 import { STORE_BUSINESS, STORE_CANCEL_URL, STORE_TERMS_URL } from '@/lib/store/business';
 import { storeBrandCopy, storeCopy, storeDetailsCopy } from './store-copy';
 import { clearStoreAttempt, readStoreAttempt, storeMobile, TOKEN_RE, writeCart } from './store-cart-data';
-import { Pickup, Price, StoreBusinessDetails, StoreIcon, storeHref } from './store-ui';
+import { Pickup, Price, StoreBusinessDetails, StoreBusinessText, StoreIcon, StoreProductWarnings, storeHref } from './store-ui';
 
 function orderPayload(payload: unknown): OrderView | null {
   const p = payload as Partial<OrderView> | null;
@@ -83,7 +83,7 @@ export function StoreOrder({ lang }: { lang: StoreLang }) {
   const failed = view?.status === 'awaiting_payment' && view.payment === 'failed';
   const retryOrder = failed || view?.status === 'expired';
   const paid = view?.status === 'paid' || view?.status === 'ready' || view?.status === 'collected';
-  const date = (ts: string) => new Intl.DateTimeFormat(`${lang}-IL`, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Jerusalem' }).format(new Date(ts));
+  const date = (ts: string) => new Intl.DateTimeFormat(lang === 'ar' ? 'ar-IL-u-nu-latn' : `${lang}-IL`, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Jerusalem' }).format(new Date(ts));
   const phone = view?.business.phone ?? STORE_BUSINESS.phone;
   const state = view?.status;
   const text = !state ? null : state === 'expired' ? labels.expired : failed ? labels.failed : t.states[state === 'awaiting_payment' ? (view?.payment === 'pending' ? 'pending' : 'awaiting') : state];
@@ -116,6 +116,7 @@ export function StoreOrder({ lang }: { lang: StoreLang }) {
           <dl className="text-sm">{[[b.brand, item.brand], [b.model, item.model], [b.manufacturer, item.manufacturer], [b.country, item.country_of_origin], [b.warranty, item.warranty]].map(([label, value]) =>
             <div key={label}><dt className="inline">{label}: </dt><dd className="inline"><bdi>{value?.trim() || b.unknown}</bdi></dd></div>)}</dl>
         </div><Price small value={item.line_agorot} lang={lang} />
+        <StoreProductWarnings ageMonths={item.age_months} smallParts={item.small_parts_warning} lang={lang} />
       </li>)}</ul>
       <div className="mks-total"><strong>{t.total}</strong><Price value={view.total_agorot} lang={lang} total /></div>
       <Pickup lang={lang} business={view.business} detail />
@@ -166,7 +167,7 @@ export function StoreCancel({ lang }: { lang: StoreLang }) {
     finally { submitting.current = false; }
   }
   return <section className="mks-card mks-panel" aria-labelledby="mks-cancel-title">
-    <h1 id="mks-cancel-title">{t.cancel}</h1><p className="mks-intro">{t.cancellationIntro}</p>
+    <h1 id="mks-cancel-title">{t.cancel}</h1><p className="mks-intro"><StoreBusinessText text={t.cancellationIntro} lang={lang} /></p>
     {state !== 'sent' && <form className="mks-panel" onSubmit={send}>
       <label className="mks-field">{t.orderNumber}<input name="order" dir="ltr" autoCapitalize="characters" autoComplete="off" placeholder="MKS-123456" required maxLength={12} /></label>
       <label className="mks-field">{b.cancelName}<input name="name" dir="auto" autoComplete="name" required minLength={2} maxLength={100} /></label>

@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { Fragment, type ReactNode } from 'react';
 import type { BusinessField, StoreBusiness, StoreLang } from '@/lib/store/shared';
 import { formatPrice } from '@/lib/store/shared';
 import { STORE_BUSINESS, STORE_CANCEL_URL, STORE_TERMS_URL } from '@/lib/store/business';
@@ -9,22 +9,34 @@ export function storeHref(path: string, lang: StoreLang) {
   return `${path}?lang=${lang}`;
 }
 
-function businessPlaceholder(field: BusinessField) {
-  return field.todo ? 'TODO-OWNER' : field.value;
+function businessPlaceholder(field: BusinessField, lang: StoreLang) {
+  return field.todo || !field.value.trim() ? storeBrandCopy[lang].pendingBusiness : field.value;
+}
+
+export function StoreBusinessText({ text, lang }: { text: string; lang: StoreLang }) {
+  const { legal_name, business_number, address, phone, whatsapp, email, pickup, pickup_hours, receipt } = STORE_BUSINESS;
+  const fields = { legal_name, business_number, address, phone, whatsapp, email, pickup: pickup[lang], pickup_hours, receipt };
+  return <>{text.split(/(\{(?:legal_name|business_number|address|phone|whatsapp|email|pickup|pickup_hours|receipt)\})/).map((part, i) => {
+    if (!part.startsWith('{')) return <Fragment key={i}>{part}</Fragment>;
+    const key = part.slice(1, -1) as keyof typeof fields;
+    const field = fields[key];
+    if (!field) return <Fragment key={i}>{part}</Fragment>;
+    return <bdi key={i} dir={['phone', 'whatsapp', 'email', 'business_number'].includes(key) ? 'ltr' : undefined}>{businessPlaceholder(field, lang)}</bdi>;
+  })}</>;
 }
 
 export function StoreBusinessDetails({ lang, business = STORE_BUSINESS }: { lang: StoreLang; business?: StoreBusiness }) {
   const t = storeCopy[lang];
   return <>
-    <div><p className="font-bold">{t.contact}</p><p><bdi>{business.name.value}</bdi></p>
-      <p>{t.businessName}: <bdi>{businessPlaceholder(business.legal_name)}</bdi></p>
-      <p>{t.businessNumber}: <bdi>{businessPlaceholder(business.business_number)}</bdi></p>
-      <p>{t.address}: <bdi>{businessPlaceholder(business.address)}</bdi></p>
+    <div><p className="font-bold">{t.contact}</p><p><bdi>{businessPlaceholder(business.name, lang)}</bdi> · {t.institute}</p>
+      <p>{t.businessName}: <bdi>{businessPlaceholder(business.legal_name, lang)}</bdi></p>
+      <p>{t.businessNumber}: <bdi>{businessPlaceholder(business.business_number, lang)}</bdi></p>
+      <p>{t.address}: <bdi>{businessPlaceholder(business.address, lang)}</bdi></p>
     </div>
     <div>
-      <p>{t.phoneLabel}: {business.phone.todo ? <bdi>TODO-OWNER</bdi> : <a className="mks-link" href={`tel:${business.phone.value.replace(/[^+\d]/g, '')}`}><bdi dir="ltr">{business.phone.value}</bdi></a>}</p>
-      <p><bdi>{t.whatsappLabel}</bdi>: {business.whatsapp.todo ? <bdi>TODO-OWNER</bdi> : <a className="mks-link" href={`https://wa.me/${business.whatsapp.value.replace(/\D/g, '').replace(/^0/, '972')}`}><bdi dir="ltr">{business.whatsapp.value}</bdi></a>}</p>
-      <p>{t.emailLabel}: {business.email.todo ? <bdi>TODO-OWNER</bdi> : <a className="mks-link" href={`mailto:${business.email.value}`}><bdi dir="ltr">{business.email.value}</bdi></a>}</p>
+      <p>{t.phoneLabel}: {business.phone.todo ? <bdi>{businessPlaceholder(business.phone, lang)}</bdi> : <a className="mks-link" href={`tel:${business.phone.value.replace(/[^+\d]/g, '')}`}><bdi dir="ltr">{business.phone.value}</bdi></a>}</p>
+      <p><bdi>{t.whatsappLabel}</bdi>: {business.whatsapp.todo ? <bdi>{businessPlaceholder(business.whatsapp, lang)}</bdi> : <a className="mks-link" href={`https://wa.me/${business.whatsapp.value.replace(/\D/g, '').replace(/^0/, '972')}`}><bdi dir="ltr">{business.whatsapp.value}</bdi></a>}</p>
+      <p>{t.emailLabel}: {business.email.todo ? <bdi>{businessPlaceholder(business.email, lang)}</bdi> : <a className="mks-link" href={`mailto:${business.email.value}`}><bdi dir="ltr">{business.email.value}</bdi></a>}</p>
     </div>
   </>;
 }
@@ -79,12 +91,24 @@ export function Price({ value, lang, small, total }: { value: number; lang: Stor
   return <span className={`mks-price${small ? ' mks-price-small' : ''}`}><bdi dir="ltr">{formatPrice(value, lang)}</bdi>{!total && <span>{storeCopy[lang].vat}</span>}</span>;
 }
 
+export function StoreProductWarnings({ ageMonths, smallParts, lang }: {
+  ageMonths: number | null; smallParts: boolean; lang: StoreLang;
+}) {
+  const copy = storeCopy[lang];
+  const ageWarning = ageMonths != null && ageMonths >= 36;
+  if (!ageWarning && smallParts !== true) return null;
+  return <div className="mks-notice mks-caution w-full">
+    {ageWarning && <p>{copy.warning}</p>}
+    {smallParts === true && <p>{copy.smallPartsWarning}</p>}
+  </div>;
+}
+
 export function Pickup({ lang, detail, business = STORE_BUSINESS }: { lang: StoreLang; detail?: boolean; business?: StoreBusiness }) {
   const t = storeCopy[lang], b = storeBrandCopy[lang];
   return <div className="mks-pickup"><StoreIcon name="pin" /><div><strong>{t.pickup}</strong>{detail && <>
     <p>{t.pickupDetail}</p>
-    <p>{b.pickupAddress}: <bdi>{businessPlaceholder(business.pickup[lang])}</bdi></p>
-    <p>{b.pickupHours}: <bdi>{businessPlaceholder(business.pickup_hours)}</bdi></p>
+    <p>{b.pickupAddress}: <bdi>{businessPlaceholder(business.pickup[lang], lang)}</bdi></p>
+    <p>{b.pickupHours}: <bdi>{businessPlaceholder(business.pickup_hours, lang)}</bdi></p>
   </>}</div></div>;
 }
 

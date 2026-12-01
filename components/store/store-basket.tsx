@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { LIMITS, ORDER_NUMBER_RE, type PublicProduct, type StoreLang } from '@/lib/store/shared';
 import { submitHostedCheckout } from '@/components/payments/hosted-checkout';
 import { storeCopy, storeDetailsCopy } from './store-copy';
-import { Pickup, Price, Steps, StorePhoto, storeHref } from './store-ui';
+import { Pickup, Price, Steps, StoreBusinessText, StorePhoto, storeHref } from './store-ui';
 import { clearStoreAttempt, readCart, readCartProducts, readStoreAttempt, saveStoreAttempt, storeMobile, validatedBookmark, watchCart, writeCart, type CartLine, type StoreAttempt } from './store-cart-data';
 
 type PricedLine = CartLine & { product?: PublicProduct };
@@ -218,7 +218,7 @@ export function StoreCheckout({ lang }: { lang: StoreLang }) {
         <div className="grid gap-1"><label className="mks-field">{t.phone}<input name="phone" type="tel" autoComplete="tel" dir="ltr" required minLength={10} maxLength={20} aria-describedby="mks-phone-help" /></label><p className="text-sm text-slate-700" id="mks-phone-help">{t.phoneHelp}</p></div>
         <label className="mks-field">{t.email}<input name="email" type="email" autoComplete="email" dir="ltr" maxLength={254} /></label>
         <div className="grid gap-1"><label className="mks-field">{t.note}<textarea name="note" dir="auto" rows={2} maxLength={300} aria-describedby="mks-note-help" /></label><p className="text-sm text-slate-700" id="mks-note-help">{t.noteHelp}</p></div>
-        <p className="mks-notice">{t.privacyNotice} <a className="mks-link" href={`${storeHref('/store/terms', lang)}#privacy`} target="_blank" rel="noopener noreferrer">{t.privacy}</a></p>
+        <p className="mks-notice"><StoreBusinessText text={t.privacyNotice} lang={lang} /> <a className="mks-link" href={`${storeHref('/store/terms', lang)}#privacy`} target="_blank" rel="noopener noreferrer">{t.privacy}</a></p>
         <label className="mks-check"><input type="checkbox" name="agree" required /><span>{t.consent}</span></label>
         <a className="mks-link w-fit text-sm" href={storeHref('/store/terms', lang)} target="_blank" rel="noopener noreferrer">{t.consentLink}</a>
         <button className="mks-button" disabled={submitting} type="submit">{submitting ? t.paying : t.pay}</button>

@@ -3,14 +3,14 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { formatPrice, STORE_COLLECTIONS, type StoreCollection } from '@/lib/store/shared';
 import { storeBrandCopy } from './store-copy';
-import { AdminField, AdminNotice, AdminStoreHeading, adminButton, adminInput, adminSecondary, adminStoreApi, jsonWrite } from './admin-store-ui';
+import { AdminField, AdminNotice, AdminStoreError, AdminStoreHeading, adminButton, adminInput, adminSecondary, adminStoreApi, jsonWrite } from './admin-store-ui';
 
 type ImageItem = { path: string; url: string | null };
 type Product = {
   id: string; slug: string; name_he: string; name_ar?: string | null; name_en?: string | null;
   description_he?: string | null; description_ar?: string | null; description_en?: string | null;
   age_label_he?: string | null; age_label_ar?: string | null; age_label_en?: string | null;
-  price_agorot: number | null; category: string | null; collection: StoreCollection; under3_warning: boolean; active: boolean; in_stock: boolean; sort: number;
+  price_agorot: number | null; category: string | null; collection: StoreCollection; small_parts_warning: boolean; active: boolean; in_stock: boolean; sort: number;
   legacy_id: string | null; suggested_price_agorot: number | null; ref_cost_agorot: number | null;
   ref_shop: string | null; ref_url: string | null; ref_checked_at: string | null;
   brand: string | null; model: string | null; players: string | null; pieces: number | null; age_months: number | null;
@@ -22,7 +22,16 @@ const languageFields = [{ code: 'he', title: 'עברית', dir: 'rtl' }, { code:
 const collections = storeBrandCopy.he.collections;
 const metadata = { brand: 'מותג', model: 'דגם', players: 'מספר שחקנים', manufacturer: 'יצרן', country_of_origin: 'ארץ ייצור', warranty_he: 'אחריות' } as const;
 const metadataLengths = { brand: 100, model: 60, players: 40, manufacturer: 100, country_of_origin: 60, warranty_he: 300 } as const;
-const numericMetadata = { age_months: 'גיל מינימלי בחודשים', pieces: 'מספר חלקים' } as const;
+const activationMessage = 'כדי להפעיל מוצר למכירה צריך לקבוע גיל מינימלי ומחיר, ולסמן ״מלאי אומת״.';
+const ageRequiredMessage = 'כדי להפעיל את המוצר למכירה, הזינו גיל מינימלי בחודשים.';
+const checkboxClass = 'h-4 w-4 accent-teal-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-800';
+const activationFields = { age: 'גיל מינימלי בחודשים', price: 'מחיר מכירה', stock: 'סימון ״מלאי אומת״' } as const;
+function activationError(err: AdminStoreError) {
+  const missing = (err.details as { missing?: unknown } | null)?.missing;
+  if (!Array.isArray(missing)) return activationMessage;
+  const labels = (Object.keys(activationFields) as (keyof typeof activationFields)[]).filter(key => missing.includes(key)).map(key => activationFields[key]);
+  return labels.length ? `לא ניתן להפעיל את המוצר למכירה. להשלמה: ${labels.join(', ')}.` : activationMessage;
+}
 function money(v: string) {
   if (!/^\d+(?:[.,]\d{1,2})?$/.test(v)) return null;
   const [whole, fraction = ''] = v.replace(',', '.').split('.');
@@ -37,8 +46,10 @@ function ProductEditor({ product, storage, onSaved, onClose }: { product: Produc
   const [feedback, setFeedback] = useState<string>();
   const [error, setError] = useState<string>();
   const [price, setPrice] = useState(product?.price_agorot == null ? '' : String(product.price_agorot / 100));
+  const [selling, setSelling] = useState(product?.active ?? false);
   const buttonLock = useRef(false);
   const editorHeading = useRef<HTMLHeadingElement>(null);
+  const ageInput = useRef<HTMLInputElement>(null);
   useEffect(() => { editorHeading.current?.focus(); }, []);
   async function upload(file: File | undefined) {
     if (!file || !storage || images.length >= 6 || buttonLock.current) return;
@@ -64,15 +75,17 @@ function ProductEditor({ product, storage, onSaved, onClose }: { product: Produc
     const value = (key: string) => String(selection.get(key) ?? '').trim();
     const parsed = money(value('price'));
     const active = selection.get('active') === 'on', inStock = selection.get('in_stock') === 'on';
+    const ageMonths = value('age_months') === '' ? null : Number(value('age_months'));
+    if (active && ageMonths == null) { setError(ageRequiredMessage); ageInput.current?.focus(); return; }
     if (price && (parsed == null || parsed < 100 || parsed > 500000)) { setError('יש להזין מחיר תקין בשקלים.'); return; }
-    if (active && (parsed == null || (!product?.active && !inStock))) { setError('כדי להפעיל מוצר למכירה צריך לקבוע מחיר ולסמן ״מלאי אומת״.'); return; }
+    if (active && (parsed == null || (!product?.active && !inStock))) { setError(activationMessage); return; }
     const data = {
       slug: value('slug'), collection: value('collection'), category: value('category') || null, price_agorot: parsed,
       sort: Number(value('sort')), active, in_stock: inStock,
-      under3_warning: selection.get('under3_warning') === 'on', demo: product?.demo ?? false,
+      age_months: ageMonths, pieces: value('pieces') === '' ? null : Number(value('pieces')),
+      small_parts_warning: selection.get('small_parts_warning') === 'on', demo: product?.demo ?? false,
       image_paths: images.map(image => image.path),
       ...Object.fromEntries(Object.keys(metadata).map(k => [k, value(k) || null])),
-      ...Object.fromEntries(Object.keys(numericMetadata).map(k => [k, value(k) === '' ? null : Number(value(k))])),
       ...Object.fromEntries(languageFields.flatMap(({ code }) => ['name', 'description', 'age_label'].map(field => [`${field}_${code}`, value(`${field}_${code}`)]))),
     };
     buttonLock.current = true; setBusy(true); setError(undefined); setFeedback(undefined);
@@ -81,7 +94,7 @@ function ProductEditor({ product, storage, onSaved, onClose }: { product: Produc
       onSaved(result.product);
     } catch (err) {
       const code = err instanceof Error ? err.message : '';
-      setError(code === 'slug_taken' ? 'הכתובת כבר בשימוש. בחרו כתובת אחרת.' : code === 'activation_blocked' ? 'כדי להפעיל מוצר למכירה צריך לקבוע מחיר ולסמן ״מלאי אומת״.' : code === 'invalid' ? 'בדקו את הערכים לפני השמירה.' : 'לא ניתן לשמור את המוצר כעת.');
+      setError(code === 'slug_taken' ? 'הכתובת כבר בשימוש. בחרו כתובת אחרת.' : code === 'activation_blocked' && err instanceof AdminStoreError ? activationError(err) : code === 'invalid' ? 'בדקו את הערכים לפני השמירה.' : 'לא ניתן לשמור את המוצר כעת.');
     } finally { buttonLock.current = false; setBusy(false); }
   }
   return <section className="card min-w-0 space-y-4" aria-labelledby="mks-admin-editor">
@@ -104,7 +117,13 @@ function ProductEditor({ product, storage, onSaved, onClose }: { product: Produc
       <fieldset className="grid min-w-0 gap-3 rounded-lg border border-slate-300 p-3 sm:grid-cols-2">
         <legend className="px-1 font-bold">פרטי המוצר</legend>
         {(Object.keys(metadata) as (keyof typeof metadata)[]).map(k => <AdminField label={metadata[k]} key={k}><input className={adminInput} name={k} dir="auto" maxLength={metadataLengths[k]} defaultValue={product?.[k] ?? ''} /></AdminField>)}
-        {(Object.keys(numericMetadata) as (keyof typeof numericMetadata)[]).map(k => <AdminField label={numericMetadata[k]} key={k}><input className={adminInput} name={k} type="number" min={k === 'pieces' ? 1 : 0} max={k === 'pieces' ? 100000 : 216} step={1} defaultValue={product?.[k] ?? ''} /></AdminField>)}
+        <div className="space-y-1">
+          <AdminField label="גיל מינימלי בחודשים"><input className={adminInput} name="age_months" type="number" min={0} max={216} step={1}
+            defaultValue={product?.age_months ?? ''} ref={ageInput} required={selling} aria-describedby="mks-age-help"
+            onInvalid={e => { if (e.currentTarget.validity.valueMissing) setError(ageRequiredMessage); }} /></AdminField>
+          <p id="mks-age-help" className="text-sm text-slate-700">חובה לפני הפעלה למכירה. מגיל 36 חודשים תוצג אזהרה אוטומטית: לא מיועד לילדים מתחת לגיל 3.</p>
+        </div>
+        <AdminField label="מספר חלקים"><input className={adminInput} name="pieces" type="number" min={1} max={100000} step={1} defaultValue={product?.pieces ?? ''} /></AdminField>
       </fieldset>
       {languageFields.map(({ code, title, dir }) => <fieldset key={code} className="grid min-w-0 gap-3 rounded-lg border border-slate-300 p-3">
         <legend className="px-1 font-bold">{title}{code !== 'he' ? ' (רשות)' : ''}</legend>
@@ -116,8 +135,13 @@ function ProductEditor({ product, storage, onSaved, onClose }: { product: Produc
       </fieldset>)}
       <fieldset className="flex flex-wrap gap-x-4 gap-y-1">
         <legend className="font-bold">מצב המוצר</legend>
-        {([['active', 'פעיל למכירה', product?.active ?? false], ['in_stock', 'מלאי אומת', product?.in_stock ?? false], ['under3_warning', 'אזהרת גיל 3', product?.under3_warning ?? false]] as const).map(([key, label, checked]) =>
-          <label className="inline-flex min-h-11 items-center gap-2" key={key}><input className="h-4 w-4 accent-teal-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-800" type="checkbox" name={key} defaultChecked={checked} />{label}</label>)}
+        <label className="inline-flex min-h-11 items-center gap-2"><input className={checkboxClass} type="checkbox" name="active" checked={selling} onChange={e => setSelling(e.target.checked)} />פעיל למכירה</label>
+        <label className="inline-flex min-h-11 items-center gap-2"><input className={checkboxClass} type="checkbox" name="in_stock" defaultChecked={product?.in_stock ?? false} />מלאי אומת</label>
+      </fieldset>
+      <fieldset>
+        <legend className="font-bold">אזהרות בטיחות</legend>
+        <label className="inline-flex min-h-11 items-center gap-2"><input className={checkboxClass} type="checkbox" name="small_parts_warning" defaultChecked={product?.small_parts_warning === true} aria-describedby="mks-small-parts-help" />מכיל חלקים קטנים (סכנת חנק)</label>
+        <p id="mks-small-parts-help" className="text-sm text-slate-700">סמנו רק אם אזהרת החלקים הקטנים חלה על המוצר הזה. האזהרה נפרדת מאזהרת הגיל.</p>
       </fieldset>
       <fieldset className="min-w-0 space-y-2 rounded-lg border border-slate-300 p-3">
         <legend className="px-1 font-bold">תמונות</legend>

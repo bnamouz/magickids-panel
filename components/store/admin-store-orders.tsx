@@ -10,7 +10,7 @@ type ListOrder = {
   review_reason: string | null; open_cancel_requests: number;
 };
 type DetailOrder = ListOrder & {
-  email: string | null; note: string | null; reference?: string | null; cashier_id?: string | null;
+  email: string | null; note: string | null; reference?: string | null; cashier_id?: string | null; extra_cashiers?: string[];
   items: { product_id: string; name: string; qty: number; unit_agorot: number; line_agorot: number }[];
 };
 type CancelRequest = {
@@ -93,6 +93,10 @@ function OrderDetail({ id, changed, revision: listRevision, onClose }: { id: str
         <div><dt className="font-semibold">נוצרה</dt><dd>{date(order.created_at)}</dd></div>
         <div><dt className="font-semibold">מועד תשלום</dt><dd>{date(order.paid_at)}</dd></div>
         {order.reference && <div><dt className="font-semibold">אסמכתת תשלום</dt><dd><bdi>{order.reference}</bdi></dd></div>}
+        {order.cashier_id && <div><dt className="font-semibold">מזהה קופה ב־UPAY</dt><dd><bdi dir="ltr">{order.cashier_id}</bdi></dd></div>}
+        {!!order.extra_cashiers?.length && <div className="col-span-2"><dt className="font-semibold">מזהי קופה נוספים ב־UPAY לבדיקה</dt>
+          <dd><ul className="flex flex-wrap gap-x-3 gap-y-1">{Array.from(new Set(order.extra_cashiers)).map(id => <li key={id}><bdi dir="ltr">{id}</bdi></li>)}</ul></dd>
+        </div>}
         {order.note && <div className="col-span-2"><dt className="font-semibold">הערה</dt><dd className="whitespace-pre-line">{order.note}</dd></div>}
         {order.review_reason && <div className="col-span-2"><dt className="font-semibold">סיבת בדיקה</dt><dd><bdi>{order.review_reason}</bdi></dd></div>}
       </dl>

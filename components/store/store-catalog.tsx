@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import type { PublicProduct, StoreLang } from '@/lib/store/shared';
 import { storeBrandCopy, storeCategoryLabels, storeCopy } from './store-copy';
-import { Pickup, Price, StoreIcon, StorePhoto, storeHref } from './store-ui';
+import { Pickup, Price, StoreIcon, StorePhoto, StoreProductWarnings, storeHref } from './store-ui';
 import { readCart, writeCart } from './store-cart-data';
 import { LIMITS, STORE_COLLECTIONS } from '@/lib/store/shared';
 import hero from './mks-hero.webp';
@@ -115,7 +115,7 @@ export function StoreProduct({ product, lang }: { product: PublicProduct; lang: 
         {!!specs.length && <dl className="grid grid-cols-2 gap-2 text-sm">
           {specs.map(([label, value]) => <div className="rounded border p-2" key={label}><dt className="font-bold">{label}</dt><dd><bdi>{value}</bdi></dd></div>)}
         </dl>}
-        {product.under3_warning && <p className="mks-notice mks-caution">{t.warning}</p>}
+        <StoreProductWarnings ageMonths={product.age_months} smallParts={product.small_parts_warning} lang={lang} />
         {product.collection === 'adhd' && <p className="mks-notice">{b.activityNote}</p>}
         <button className="mks-button" type="button" disabled={!product.in_stock} onClick={() => setFeedback(addProduct(product))}>{product.in_stock ? t.add : t.notAvailable}</button>
         <div role="status" className={feedback ? `mks-notice ${feedback === 'added' ? 'mks-success' : 'mks-caution'}` : 'sr-only'}>{feedback && t[feedback]}</div>
