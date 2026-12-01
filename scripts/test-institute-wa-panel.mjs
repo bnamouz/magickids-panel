@@ -370,6 +370,22 @@ test('no reference → never a panel echo: same-text phone message during/after 
   assert.equal(t.modelCalls.length, 0);
 });
 
+test('staff path never shortens a longer pause (no-reference panel echo or phone message vs 7-day manual pause)', async () => {
+  const t = await setup();
+  await t.q("update institute_wa_chats set paused_until=now()+interval '7 days', paused_reason='manual' where chat_phone=$1", [FAMILY]);
+  const i = input({ text: 'בדיקה ארוכה' });
+  assert.equal((await p.sendPanelReply(i, STAFF, t.deps())).body.state, 'sent');
+  assert.equal((await processEvent(echo({ body: i.text }), t.wdeps)).action, 'staff_takeover');
+  const c = await t.chat();
+  assert.equal(c.paused_reason, 'manual'); assert.ok(hoursFromNow(c.paused_until, 24 * 7));
+  assert.ok(c.last_outbound_at);
+  // A shorter pause is still extended by the staff path.
+  await t.q("update institute_wa_chats set paused_until=now()+interval '1 hour', paused_reason='manual' where chat_phone=$1", [FAMILY]);
+  assert.equal((await processEvent(echo({ body: 'אחר' }), t.wdeps)).action, 'staff_takeover');
+  const d = await t.chat();
+  assert.equal(d.paused_reason, 'staff_takeover'); assert.ok(hoursFromNow(d.paused_until, 12));
+});
+
 test('same mkpanel reference with a different provider id is not trusted: normal staff path', async () => {
   const t = await setup();
   const i = input();

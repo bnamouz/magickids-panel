@@ -55,8 +55,14 @@ export function supabaseStore(db: SupabaseClient): Store {
       return (r.data ?? []).filter((m) => m.direction === 'inbound' || ['sent', 'shadow', 'sending', 'uncertain'].includes(m.status) || (m.direction === 'staff' && m.status === 'received')).reverse();
     },
     async pause(chat_phone, until, reason) {
-      const r = await db.from('institute_wa_chats').update({ paused_until: until.toISOString(), paused_reason: reason, last_outbound_at: new Date().toISOString(), updated_at: new Date().toISOString() }).eq('chat_phone', chat_phone);
+      // Never shortens a pause: set ours only where there is none or it ends earlier (e.g. a 7-day manual pause is kept).
+      const at = new Date().toISOString();
+      const iso = until.toISOString();
+      const r = await db.from('institute_wa_chats').update({ paused_until: iso, paused_reason: reason, updated_at: at })
+        .eq('chat_phone', chat_phone).or(`paused_until.is.null,paused_until.lt.${iso}`);
       if (r.error) throw new Error('pause_failed');
+      const o = await db.from('institute_wa_chats').update({ last_outbound_at: at, updated_at: at }).eq('chat_phone', chat_phone);
+      if (o.error) throw new Error('pause_failed');
     },
     async flag(chat_phone, reason) {
       const r = await db.from('institute_wa_chats').update({ needs_staff: true, staff_reason: reason.slice(0, 200), staff_flagged_at: new Date().toISOString(), handled_at: null, updated_at: new Date().toISOString() }).eq('chat_phone', chat_phone);

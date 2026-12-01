@@ -124,8 +124,10 @@ existing 1:1 chat (`@c.us`, not internal/ignored numbers) from the institute sen
   that was handed to the provider (`meta.provider_called` is `false` for pre-send failures: `audit_failed`,
   `pause_failed`, sender pre-flight errors). The echo stores the provider id on that row and confirms it as `sent`
   (`meta.echo_confirmed: true`); a repeat with the identical provider id is a duplicate. A different provider id with
-  the same reference, an event with no referenceId (even with identical text) or any other reference goes down the
-  normal staff path: its own staff row plus takeover. No body matching.
+  the same reference, an event with no referenceId (even with identical text) or any other reference is never a panel
+  echo: it goes through the normal outgoing classification (bot echo by `mkbot-` reference / marker heuristics,
+  otherwise its own staff row plus takeover). No panel body matching. The staff takeover pause never shortens a longer
+  existing pause (e.g. a 7-day manual pause is kept).
 - **Takeover:** before sending, the pause (`INSTITUTE_WA_TAKEOVER_HOURS`) is always acquired by a conditional update on
   the live row (only where `paused_until` is null or earlier than ours); a longer pause is never shortened. If no row is
   updated the live row is re-read and accepted only if it is paused at least as long; otherwise up to 3 attempts, then
