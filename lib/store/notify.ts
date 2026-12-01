@@ -11,14 +11,28 @@ export function storePaidMessage(o: { number: string; total_agorot: number; lang
   return `תודה! התשלום על הזמנה ${o.number} (${total} כולל מע״מ) התקבל. נעדכן בהודעה כשההזמנה תהיה מוכנה לאיסוף מהמכון בשפרעם.`;
 }
 
-/** Off by default. One send per order (notifyOnce key + notified_at). Only for paid/ready orders; never for review/cancelled. */
-export async function notifyStorePaid(orderId: string) {
+/**
+ * Off by default. One send per order (notifyOnce key + notified_at). Only for paid/ready orders; never for
+ * review/cancelled, never once the queue closed it (notify_skipped) or after 5 attempts. Every call claims an
+ * attempt (compare-and-set on notify_attempts) unless the caller already did (`claimed`), so the direct path after
+ * settlement (IPN/return, also on replays) shares the same counter and 15 min x attempts backoff as the cron retry.
+ */
+export async function notifyStorePaid(orderId: string, opts: { claimed?: boolean; now?: Date } = {}) {
   if (!storeWhatsAppEnabled()) return 'disabled';
-  const db = getSupabaseAdmin();
-  const { data: o, error } = await db.from('store_orders').select('id,number,total_agorot,language,phone,status,notified_at').eq('id', orderId).maybeSingle();
-  if (error || !o || !['paid', 'ready'].includes(o.status) || o.notified_at || !o.phone) return 'skipped';
+  const db = getSupabaseAdmin(), now = opts.now ?? new Date();
+  const { data: o, error } = await db.from('store_orders')
+    .select('id,number,total_agorot,language,phone,status,notified_at,notify_skipped,notify_attempts,notify_last_at').eq('id', orderId).maybeSingle();
+  if (error || !o || !['paid', 'ready'].includes(o.status) || o.notified_at || o.notify_skipped || !o.phone) return 'skipped';
+  if (!opts.claimed) {
+    if (o.notify_attempts >= NOTIFY_MAX) return 'skipped';
+    if (o.notify_last_at && Date.parse(o.notify_last_at) > now.getTime() - NOTIFY_BACKOFF_MS * o.notify_attempts) return 'skipped';
+    const claim = await db.from('store_orders').update({ notify_attempts: o.notify_attempts + 1, notify_last_at: now.toISOString() })
+      .eq('id', o.id).eq('notify_attempts', o.notify_attempts).is('notified_at', null).is('notify_skipped', null).select('id');
+    if (claim.error || !claim.data?.length) return 'skipped';
+  }
   const r = await notifyOnce(`store-paid:${o.id}`, o.phone, storePaidMessage(o), { sender: 'institute' });
   // 'unknown'/'sending' are never retried automatically (notifyOnce contract); 'failed' may retry via reconcile.
   if (r === 'accepted' || r === 'unknown' || r === 'sending') await db.from('store_orders').update({ notified_at: new Date().toISOString() }).eq('id', o.id).is('notified_at', null);
   return r;
 }
+export const NOTIFY_MAX = 5, NOTIFY_BACKOFF_MS = 15 * 60_000;

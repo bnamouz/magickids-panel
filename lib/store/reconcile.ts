@@ -3,7 +3,7 @@ import { getSupabaseAdmin } from '@/lib/supabase';
 import { upayConfig } from '@/lib/payments/upay';
 import { verifyPayment, type UpayPaymentRow } from '@/lib/payments/upay-service';
 import { auditPaidStore, settleStore } from './settle';
-import { notifyStorePaid } from './notify';
+import { NOTIFY_BACKOFF_MS, NOTIFY_MAX, notifyStorePaid } from './notify';
 import { storeWhatsAppEnabled } from './flags';
 
 const db = () => getSupabaseAdmin();
@@ -78,7 +78,6 @@ async function batch(outcome: { checked: number; errors: number; redacted: numbe
   if (redacted.error) outcome.errors++; else outcome.redacted = Number(redacted.data ?? 0);
 }
 
-const NOTIFY_MAX = 5, NOTIFY_BACKOFF_MS = 15 * 60_000;
 /**
  * Paid confirmations that were not sent (definite failure only; 'unknown'/'sending' set notified_at and are never
  * resent). The queue is keyed on paid_at, not on the current status: a paid order that staff already moved to
@@ -86,7 +85,8 @@ const NOTIFY_MAX = 5, NOTIFY_BACKOFF_MS = 15 * 60_000;
  * claimed (compare-and-set) before sending, at most 5. Orders that will never get it are closed explicitly
  * (notify_skipped + audit), so nothing is dropped silently.
  */
-export async function retryConfirmations(outcome: { errors: number }, now: Date, send = notifyStorePaid) {
+export async function retryConfirmations(outcome: { errors: number }, now: Date,
+  send: (id: string, opts: { claimed: boolean; now: Date }) => Promise<unknown> = notifyStorePaid) {
   const iso = now.toISOString(), cutoff = new Date(now.getTime() - 2 * DAY).toISOString();
   const open = await db().from('store_orders').select('id,status,paid_at,notify_attempts,notify_last_at')
     .not('paid_at', 'is', null).is('notified_at', null).is('notify_skipped', null)
@@ -98,13 +98,13 @@ export async function retryConfirmations(outcome: { errors: number }, now: Date,
     const skip = o.notify_attempts >= NOTIFY_MAX ? 'attempts' : !['paid', 'ready'].includes(o.status) ? 'status'
       : o.paid_at < cutoff ? 'window' : null;
     if (skip) {
+      // Audit first: if the audit fails the row stays open and is retried next run (a rare duplicate audit row on
+      // a failed close is preferred over a closed row without one).
+      const a = await db().from('audit_log').insert({ actor_id: null, actor_type: 'system', action: 'store_paid_confirmation_skipped',
+        entity_type: 'store_order', entity_id: o.id, metadata: { reason: skip, attempts: o.notify_attempts, status: o.status } });
+      if (a.error) { outcome.errors++; continue; }
       const closed = await db().from('store_orders').update({ notify_skipped: skip }).eq('id', o.id).is('notify_skipped', null).is('notified_at', null).select('id');
-      if (closed.error) { outcome.errors++; continue; }
-      if (closed.data?.length) {
-        const a = await db().from('audit_log').insert({ actor_id: null, actor_type: 'system', action: 'store_paid_confirmation_skipped',
-          entity_type: 'store_order', entity_id: o.id, metadata: { reason: skip, attempts: o.notify_attempts, status: o.status } });
-        if (a.error) outcome.errors++;
-      }
+      if (closed.error) outcome.errors++;
       continue;
     }
     if (sent >= 5) continue;
@@ -114,6 +114,6 @@ export async function retryConfirmations(outcome: { errors: number }, now: Date,
     if (claim.error) { outcome.errors++; continue; }
     if (!claim.data?.length) continue;
     sent++;
-    await send(o.id).catch(() => { outcome.errors++; });
+    await send(o.id, { claimed: true, now }).catch(() => { outcome.errors++; });
   }
 }

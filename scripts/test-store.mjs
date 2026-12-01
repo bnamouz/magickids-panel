@@ -457,9 +457,9 @@ test('confirmation retries: fair rotation with backoff, cap, ready still served,
   tables.store_orders.push(mk(7, { status: 'ready' }), mk(8, { status: 'cancelled' }), mk(9, { paid_at: new Date(t0 - 3 * 86400_000).toISOString() }));
   const db = fakeDb(tables);
   const rec = load('lib/store/reconcile.ts', { '@/lib/supabase': { getSupabaseAdmin: () => db }, '@/lib/payments/upay': {}, '@/lib/payments/upay-service': {},
-    './settle': {}, './notify': {}, './flags': {} });
+    './settle': {}, './notify': { NOTIFY_MAX: 5, NOTIFY_BACKOFF_MS: 15 * 60_000 }, './flags': {} });
   const tried = [];
-  const failing = async (id) => { tried.push(id); return 'failed'; };
+  const failing = async (id, opts) => { assert.equal(opts.claimed, true); tried.push(id); return 'failed'; };
   const run = (ms) => rec.retryConfirmations({ errors: 0 }, new Date(t0 + ms), failing);
   await run(0);
   assert.deepEqual(tried.splice(0), ['o1', 'o2', 'o3', 'o4', 'o5'], 'five per run, oldest first');
@@ -474,4 +474,24 @@ test('confirmation retries: fair rotation with backoff, cap, ready still served,
   await run(30 * 3600_000);
   assert.ok(['o1', 'o2', 'o3', 'o4', 'o5', 'o6', 'o7'].every(id => by(id).notify_skipped), 'every row ends sent or explicitly skipped');
   const before = tried.length; await run(40 * 3600_000); assert.equal(tried.length, before, 'closed rows are not retried');
+});
+
+test('direct confirmation after settlement shares the cap, backoff and closure with the cron retry', async () => {
+  const t0 = Date.parse('2026-12-02T12:00:00Z');
+  const row = { id: 'd1', number: 'MKS-100001', total_agorot: 4990, language: 'he', phone: '+972501234567', status: 'paid', notified_at: null,
+    notify_skipped: null, notify_attempts: 0, notify_last_at: null, paid_at: new Date(t0).toISOString() };
+  const db = fakeDb({ store_orders: [row] });
+  db.from = ((orig) => (n) => { const q = orig(n); q.maybeSingle = () => q.then(r => ({ data: r.data?.[0] ?? null, error: r.error })); return q; })(db.from);
+  const sends = [];
+  const notify = load('lib/store/notify.ts', { '@/lib/supabase': { getSupabaseAdmin: () => db }, '@/lib/moxo/notification': { notifyOnce: async () => { sends.push(1); return 'failed'; } },
+    './flags': { storeWhatsAppEnabled: () => true }, './shared': shared });
+  const at = (ms) => notify.notifyStorePaid('d1', { now: new Date(t0 + ms) });
+  assert.equal(await at(0), 'failed'); assert.equal(row.notify_attempts, 1);
+  assert.equal(await at(60_000), 'skipped', 'replayed IPN inside the backoff does not send');
+  assert.equal(await at(16 * 60_000), 'failed'); assert.equal(row.notify_attempts, 2);
+  row.notify_attempts = 5; row.notify_last_at = null;
+  assert.equal(await at(10 * 3600_000), 'skipped', 'cap applies to the direct path');
+  row.notify_attempts = 1; row.notify_skipped = 'status';
+  assert.equal(await at(20 * 3600_000), 'skipped', 'closed rows are never sent');
+  assert.equal(sends.length, 2);
 });
