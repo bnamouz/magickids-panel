@@ -7,7 +7,7 @@ const eqOrNull = <Q extends { eq: (c: string, v: string) => Q; is: (c: string, v
 
 /** Supabase (service role) implementation of the panel reply store. No schema changes: uses the existing
  *  unique reference_id for idempotency and meta (jsonb) for via/staff/client_id. Pause and handled writes are
- *  compare-and-set on the live row. */
+ *  conditional updates on the live row. */
 export function panelStore(db: SupabaseClient): PanelStore {
   return {
     async chat(chat_phone) {
@@ -53,23 +53,11 @@ export function panelStore(db: SupabaseClient): PanelStore {
       const cur = await db.from(MSG).select('status').eq('id', id).maybeSingle();
       return cur.data?.status ?? null;
     },
-    async takePause(chat_phone, expected, ours) {
-      const q = eqOrNull(eqOrNull(db.from(CHAT).update({ paused_until: ours, paused_reason: 'staff_takeover', updated_at: new Date().toISOString() })
-        .eq('chat_phone', chat_phone), 'paused_until', expected.paused_until), 'paused_reason', expected.paused_reason);
-      const r = await q.select('chat_phone');
+    async takePause(chat_phone, until) {
+      const r = await db.from(CHAT).update({ paused_until: until, paused_reason: 'staff_takeover', updated_at: new Date().toISOString() })
+        .eq('chat_phone', chat_phone).or(`paused_until.is.null,paused_until.lt.${until}`).select('chat_phone');
       if (r.error) throw new Error('pause_failed');
       return !!r.data?.length;
-    },
-    async restorePause(chat_phone, ours, prev) {
-      const r = await db.from(CHAT).update({ ...prev, updated_at: new Date().toISOString() }).eq('chat_phone', chat_phone)
-        .eq('paused_until', ours).eq('paused_reason', 'staff_takeover');
-      if (r.error) throw new Error('restore_failed');
-    },
-    async otherActive(chat_phone, since, excludeId) {
-      const r = await db.from(MSG).select('id', { count: 'exact', head: true }).eq('chat_phone', chat_phone).eq('direction', 'staff')
-        .eq('meta->>via', 'panel').in('status', ['sending', 'sent', 'uncertain']).gte('created_at', since).neq('id', excludeId);
-      if (r.error) throw new Error('active_failed');
-      return (r.count ?? 0) > 0;
     },
     async touchOutbound(chat_phone, at) {
       const r = await db.from(CHAT).update({ last_outbound_at: at, updated_at: new Date().toISOString() }).eq('chat_phone', chat_phone);

@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Store, ChatRow } from './process';
-import { PANEL_BODY_MATCH_MS, PANEL_REF_PREFIX, providerAttempted, samePanelBody } from './panel-reply';
+import { PANEL_REF_PREFIX, providerAttempted } from './panel-reply';
 
 /** Supabase (service role) implementation of the bot store. */
 export function supabaseStore(db: SupabaseClient): Store {
@@ -68,42 +68,22 @@ export function supabaseStore(db: SupabaseClient): Store {
       return r.data as { result: string; id?: string; reference_id?: string };
     },
     async matchPanel(e) {
-      type Row = { id: string; provider_id: string | null; status: string; body: string | null; meta: Record<string, unknown> | null };
-      const cols = 'id,provider_id,status,body,meta';
-      let row: Row | undefined, by: 'reference' | 'body';
-      if (e.reference_id) {
-        // Our own reference (unique per panel send). Any other reference is not a panel reply.
-        if (!e.reference_id.startsWith(PANEL_REF_PREFIX)) return null;
-        const r = await db.from('institute_wa_messages').select(cols).eq('reference_id', e.reference_id)
-          .eq('chat_phone', e.chat_phone).eq('direction', 'staff').maybeSingle();
-        if (r.error) throw new Error('panel_match_failed');
-        row = (r.data as Row | null) ?? undefined;
-        if (row?.provider_id) return { result: 'duplicate' };
-        by = 'reference';
-      } else {
-        // No referenceId at all: identical text to a panel row handed to the provider in the last 3 minutes.
-        if (!e.body) return null;
-        const since = new Date(Date.now() - PANEL_BODY_MATCH_MS).toISOString();
-        const r = await db.from('institute_wa_messages').select(cols).eq('chat_phone', e.chat_phone).eq('direction', 'staff')
-          .eq('meta->>via', 'panel').is('provider_id', null).gte('created_at', since).order('created_at', { ascending: true }).limit(20);
-        if (r.error) throw new Error('panel_match_failed');
-        const same = ((r.data ?? []) as Row[]).filter((m) => providerAttempted(m) && samePanelBody(m.body, e.body));
-        row = same.find((m) => m.status !== 'failed') ?? same[0];
-        by = 'body';
-      }
+      // Only our own 'mkpanel-' reference (unique per panel send) identifies a panel echo. No body matching.
+      if (!e.reference_id?.startsWith(PANEL_REF_PREFIX)) return null;
+      type Row = { id: string; provider_id: string | null; status: string; meta: Record<string, unknown> | null };
+      const r = await db.from('institute_wa_messages').select('id,provider_id,status,meta').eq('reference_id', e.reference_id)
+        .eq('chat_phone', e.chat_phone).eq('direction', 'staff').maybeSingle();
+      if (r.error) throw new Error('panel_match_failed');
+      const row = (r.data as Row | null) ?? undefined;
+      // Redelivery of the same echo. A different provider id under our reference is not trusted as this send.
+      if (row?.provider_id) return row.provider_id === e.provider_id ? { result: 'duplicate' } : null;
       // A row that never reached the provider has no legitimate echo: the event takes the normal staff path.
       if (!row || !providerAttempted(row)) return null;
-      const up = await db.from('institute_wa_messages').update({ provider_id: e.provider_id, status: 'sent', meta: { ...(row.meta ?? {}), echo_confirmed: by } })
+      const up = await db.from('institute_wa_messages').update({ provider_id: e.provider_id, status: 'sent', meta: { ...(row.meta ?? {}), echo_confirmed: true } })
         .eq('id', row.id).is('provider_id', null).select('id');
       if (up.error) { if (up.error.code === '23505') return { result: 'duplicate' }; throw new Error('panel_match_failed'); }
-      return up.data?.length ? { result: 'matched', was: row.status, by } : { result: 'duplicate' };
-    },
-    async ensurePause(chat_phone, until) {
-      // Never shortens a longer pause.
-      const at = until.toISOString();
-      const r = await db.from('institute_wa_chats').update({ paused_until: at, paused_reason: 'staff_takeover', last_outbound_at: new Date().toISOString(), updated_at: new Date().toISOString() })
-        .eq('chat_phone', chat_phone).or(`paused_until.is.null,paused_until.lt.${at}`);
-      if (r.error) throw new Error('pause_failed');
+      // Lost a race with another echo for this row: the normal path dedupes by provider id or records it as staff.
+      return up.data?.length ? { result: 'matched' } : null;
     },
   };
 }

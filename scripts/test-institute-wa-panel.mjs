@@ -189,41 +189,51 @@ test('a longer manual pause is never shortened; mark_handled false leaves the fl
   assert.deepEqual([c.paused_until.getTime(), c.paused_reason, c.needs_staff], [before, 'manual', true]);
 });
 
-test('pause CAS: a manual pause set after the chat was read is not overwritten by the stale snapshot', async () => {
+test('pause: always acquired on the live row; a snapshot is never trusted', async () => {
   const t = await setup();
   // Longer manual pause appears between the read and the takeover write: it is kept.
   t.hooks.afterChat = () => t.q("update institute_wa_chats set paused_until=now()+interval '7 days', paused_reason='manual' where chat_phone=$1", [FAMILY]);
   assert.equal((await p.sendPanelReply(input(), STAFF, t.deps())).body.state, 'sent');
   let c = await t.chat();
   assert.equal(c.paused_reason, 'manual'); assert.ok(hoursFromNow(c.paused_until, 24 * 7));
-  // Shorter manual pause appears: we extend it, and a definitive failure restores exactly that manual pause.
-  await t.q("update institute_wa_chats set paused_until=null, paused_reason=null where chat_phone=$1", [FAMILY]);
-  t.hooks.afterChat = () => t.q("update institute_wa_chats set paused_until=now()+interval '1 hour', paused_reason='manual' where chat_phone=$1", [FAMILY]);
-  t.setSend('fail');
-  assert.equal((await p.sendPanelReply(input(), STAFF, t.deps())).http, 502);
+  // Snapshot shows the long pause, then staff resume the bot before the send: the pause is re-acquired before sending.
+  let pausedAtSend = null;
+  t.hooks.afterChat = () => t.q("update institute_wa_chats set paused_until=null, paused_reason=null where chat_phone=$1", [FAMILY]);
+  t.hooks.duringSend = async () => { pausedAtSend = (await t.chat()).paused_reason; };
+  assert.equal((await p.sendPanelReply(input(), STAFF, t.deps())).body.state, 'sent');
+  assert.equal(pausedAtSend, 'staff_takeover');
   c = await t.chat();
-  assert.equal(c.paused_reason, 'manual'); assert.ok(hoursFromNow(c.paused_until, 1));
+  assert.equal(c.paused_reason, 'staff_takeover'); assert.ok(hoursFromNow(c.paused_until, 12));
+  // A shorter pause is extended to ours.
+  await t.q("update institute_wa_chats set paused_until=now()+interval '1 hour', paused_reason='manual' where chat_phone=$1", [FAMILY]);
+  assert.equal((await p.sendPanelReply(input(), STAFF, t.deps())).body.state, 'sent');
+  c = await t.chat();
+  assert.equal(c.paused_reason, 'staff_takeover'); assert.ok(hoursFromNow(c.paused_until, 12));
+  // The live row keeps losing the race (pause shorter than ours each time): 503 before any send.
+  const before = t.sent.length;
+  const racing = { ...t.panel, takePause: async () => false, chat: async (x) => ({ ...(await t.panel.chat(x)), paused_until: null }) };
+  assert.deepEqual(await p.sendPanelReply(input(), STAFF, t.deps({ store: racing })), { http: 503, body: { error: 'unavailable' } });
+  assert.equal(t.sent.length, before);
 });
 
-test('pause ownership: a failed reply does not lift the pause of a concurrent successful reply', async () => {
+test('a failed send keeps the takeover pause (no automatic restore), also next to a concurrent successful reply', async () => {
   const t = await setup();
   await t.q("update institute_wa_chats set paused_until=null, paused_reason=null where chat_phone=$1", [FAMILY]);
+  t.setSend('fail');
+  assert.equal((await p.sendPanelReply(input(), STAFF, t.deps())).http, 502);
+  let c = await t.chat();
+  assert.equal(c.paused_reason, 'staff_takeover'); assert.ok(hoursFromNow(c.paused_until, 12));
+  assert.equal(c.last_outbound_at, null);
+  t.setSend('ok');
   let release; const gate = new Promise((r) => { release = r; });
   const failing = async (m) => { t.sent.push(m); await gate; return { ok: false, error: 'provider_rejected' }; };
   const A = p.sendPanelReply(input(), STAFF, t.deps({ send: failing }));
-  await new Promise((r) => setTimeout(r, 50)); // A holds its pause and is waiting on the provider
-  const B = await p.sendPanelReply(input(), STAFF, t.deps());
-  assert.equal(B.body.state, 'sent');
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal((await p.sendPanelReply(input(), STAFF, t.deps())).body.state, 'sent');
   release();
   assert.equal((await A).http, 502);
-  const c = await t.chat();
+  c = await t.chat();
   assert.equal(c.paused_reason, 'staff_takeover'); assert.ok(hoursFromNow(c.paused_until, 12));
-  // otherActive alone also keeps the pause even when paused_until still equals ours.
-  const sp = { ...t.panel, otherActive: async () => true };
-  await t.q("update institute_wa_chats set paused_until=null, paused_reason=null where chat_phone=$1", [FAMILY]);
-  t.setSend('fail');
-  assert.equal((await p.sendPanelReply(input(), STAFF, t.deps({ store: sp }))).http, 502);
-  assert.equal((await t.chat()).paused_reason, 'staff_takeover');
 });
 
 test('unknown or non-repliable chats: 404 and nothing sent', async () => {
@@ -263,15 +273,15 @@ test('timeout → uncertain: paused, not handled, no retry', async () => {
   assert.equal(c.paused_reason, 'staff_takeover'); assert.equal(c.needs_staff, true); assert.equal(c.handled_at, null);
 });
 
-test('failure → 502: row failed, pause restored, not handled; a sender exception counts as uncertain', async () => {
+test('failure → 502: row failed, bot stays paused, not handled; a sender exception counts as uncertain', async () => {
   const t = await setup();
   t.setSend('fail');
   const r = await p.sendPanelReply(input({ mark_handled: true }), STAFF, t.deps());
   assert.equal(r.http, 502); assert.equal(r.body.error, 'send_failed');
   const [m] = await t.q('select id,status,meta from institute_wa_messages');
-  assert.deepEqual([m.id, m.status, m.meta.error], [r.body.message_id, 'failed', 'provider_rejected']);
+  assert.deepEqual([m.id, m.status, m.meta.error, m.meta.provider_called], [r.body.message_id, 'failed', 'provider_rejected', true]);
   const c = await t.chat();
-  assert.deepEqual([c.paused_until, c.paused_reason, c.needs_staff, c.handled_at, c.last_outbound_at], [null, null, true, null, null]);
+  assert.deepEqual([c.paused_reason, c.needs_staff, c.handled_at, c.last_outbound_at], ['staff_takeover', true, null, null]);
   assert.equal((await t.q("select metadata->>'state' s from audit_log order by created_at desc limit 1"))[0].s, 'failed');
   const x = await p.sendPanelReply(input(), STAFF, t.deps({ send: async () => { throw new Error('boom'); } }));
   assert.equal(x.body.state, 'uncertain');
@@ -329,7 +339,7 @@ test('webhook echo by reference: one row, no bot reply; redelivery and the recei
   assert.deepEqual(await processEvent({ ...e, event: 'message_received' }, t.wdeps), { action: 'duplicate' });
   const rows = await t.q('select id,direction,status,provider_id,meta from institute_wa_messages');
   assert.equal(rows.length, 1);
-  assert.deepEqual([rows[0].id, rows[0].status, rows[0].provider_id, rows[0].meta.echo_confirmed], [r.body.message_id, 'sent', e.providerId, 'reference']);
+  assert.deepEqual([rows[0].id, rows[0].status, rows[0].provider_id, rows[0].meta.echo_confirmed], [r.body.message_id, 'sent', e.providerId, true]);
   assert.equal((await t.chat()).paused_until.getTime(), pausedBefore);
   assert.equal(t.modelCalls.length, 0);
   assert.equal(t.sent.filter(m => m.bot).length, 0);
@@ -338,39 +348,38 @@ test('webhook echo by reference: one row, no bot reply; redelivery and the recei
   assert.equal(t.modelCalls.length, 0);
 });
 
-test('body-only echo: only without any referenceId, within 3 minutes, and it always ensures takeover', async () => {
+test('no reference → never a panel echo: same-text phone message during/after a panel send is its own staff row + takeover', async () => {
   const t = await setup();
+  const text = 'נחזור אליכם היום.';
+  // During the send (row still 'sending'):
+  t.hooks.duringSend = async () => { assert.equal((await processEvent(echo({ body: text }), t.wdeps)).action, 'staff_takeover'); };
   t.setSend('timeout');
-  const i = input({ text: 'נחזור אליכם  היום.' });
-  const r = await p.sendPanelReply(i, STAFF, t.deps());
+  const r = await p.sendPanelReply(input({ text }), STAFF, t.deps());
   assert.equal(r.body.state, 'uncertain');
-  // A different reference (e.g. another panel feature's 'manual-…' send) with the same text is NOT this reply.
-  assert.equal((await processEvent(echo({ referenceId: 'manual-s123', body: 'נחזור אליכם היום.' }), t.wdeps)).action, 'staff_takeover');
-  assert.equal((await t.q('select status from institute_wa_messages where id=$1', [r.body.message_id]))[0].status, 'uncertain');
-  // Staff resumed the bot; then the echo without referenceId arrives: matched, and the bot is silenced again.
+  // After the send, staff resumed the bot; an identical message typed on the phone:
   await t.q("update institute_wa_chats set paused_until=null, paused_reason=null where chat_phone=$1", [FAMILY]);
-  assert.deepEqual(await processEvent(echo({ body: 'נחזור אליכם היום.' }), t.wdeps), { action: 'panel_echo' });
-  const [m] = await t.q('select status, meta from institute_wa_messages where id=$1', [r.body.message_id]);
-  assert.deepEqual([m.status, m.meta.echo_confirmed], ['sent', 'body']);
-  let c = await t.chat();
+  assert.equal((await processEvent(echo({ body: text }), t.wdeps)).action, 'staff_takeover');
+  const c = await t.chat();
   assert.equal(c.paused_reason, 'staff_takeover'); assert.ok(hoursFromNow(c.paused_until, 12));
-  assert.equal((await p.sendPanelReply(i, STAFF, t.deps())).body.prior_state, 'sent');
-  // Body-only match keeps a longer manual pause.
-  t.setSend('ok');
-  const k = await p.sendPanelReply(input({ text: 'שאלה נוספת?' }), STAFF, t.deps());
-  await t.q("update institute_wa_messages set provider_id=null where id=$1", [k.body.message_id]);
-  await t.q("update institute_wa_chats set paused_until=now()+interval '7 days', paused_reason='manual' where chat_phone=$1", [FAMILY]);
-  assert.equal((await processEvent(echo({ body: 'שאלה נוספת?' }), t.wdeps)).action, 'panel_echo');
-  c = await t.chat();
-  assert.equal(c.paused_reason, 'manual'); assert.ok(hoursFromNow(c.paused_until, 24 * 7));
-  // Older than 3 minutes: an identical phone-typed message is a normal staff takeover row.
-  const old = await p.sendPanelReply(input({ text: 'ישן' }), STAFF, t.deps());
-  await t.q("update institute_wa_messages set created_at=now()-interval '4 minutes' where id=$1", [old.body.message_id]);
-  assert.equal((await processEvent(echo({ body: 'ישן' }), t.wdeps)).action, 'staff_takeover');
-  const rows = await t.q("select status, meta->>'via' via, body from institute_wa_messages where body in ('ישן','נחזור אליכם היום.') order by created_at");
-  assert.deepEqual(rows.map(x => `${x.status}:${x.via}`).sort(), ['received:null', 'received:null', 'sent:panel'].sort());
-  // Different text typed on the phone is a normal takeover row.
-  assert.equal((await processEvent(echo({ body: 'כתבתי מהטלפון' }), t.wdeps)).action, 'staff_takeover');
+  const [panelRow] = await t.q('select status, provider_id, meta from institute_wa_messages where id=$1', [r.body.message_id]);
+  assert.deepEqual([panelRow.status, panelRow.provider_id, panelRow.meta.echo_confirmed], ['uncertain', null, undefined]);
+  const rows = await t.q("select status, meta->>'via' via from institute_wa_messages order by created_at");
+  assert.deepEqual(rows.map(x => `${x.status}:${x.via}`).sort(), ['received:null', 'received:null', 'uncertain:panel'].sort());
+  // Another feature's reference with the same text is not this reply either.
+  assert.equal((await processEvent(echo({ referenceId: 'manual-s123', body: text }), t.wdeps)).action, 'staff_takeover');
+  assert.equal(t.modelCalls.length, 0);
+});
+
+test('same mkpanel reference with a different provider id is not trusted: normal staff path', async () => {
+  const t = await setup();
+  const i = input();
+  await p.sendPanelReply(i, STAFF, t.deps());
+  const ref = p.panelReference(i.client_id);
+  assert.equal((await processEvent(echo({ referenceId: ref, body: i.text, id: 'true_first' }), t.wdeps)).action, 'panel_echo');
+  assert.equal((await processEvent(echo({ referenceId: ref, body: i.text, id: 'true_first' }), t.wdeps)).action, 'duplicate');
+  assert.equal((await processEvent(echo({ referenceId: ref, body: i.text, id: 'true_other' }), t.wdeps)).action, 'staff_takeover');
+  const rows = await t.q("select provider_id, meta->>'via' via from institute_wa_messages order by created_at");
+  assert.deepEqual(rows.map(x => `${x.provider_id}:${x.via}`), ['true_first:panel', 'true_other:null']);
 });
 
 test('never-sent rows (pre-send failures) are never confirmed by an echo', async () => {
@@ -387,15 +396,21 @@ test('never-sent rows (pre-send failures) are never confirmed by an echo', async
   const rows = await t.q("select status, meta->>'via' via, meta->>'error' e from institute_wa_messages order by created_at");
   assert.deepEqual(rows.map(r => `${r.status}:${r.via}:${r.e}`), ['failed:panel:audit_failed', 'received:null:null', 'received:null:null']);
   assert.equal((await t.chat()).paused_reason, 'staff_takeover');
+  // Sender pre-flight failure (identity check, before the HTTP call): provider_called=false, echo not trusted.
+  const j = input({ text: 'זהות' });
+  const r = await p.sendPanelReply(j, STAFF, t.deps({ send: async () => ({ ok: false, error: 'institute_whatsapp_identity_mismatch' }) }));
+  assert.equal(r.http, 502);
+  assert.equal((await t.q("select meta->>'provider_called' pc from institute_wa_messages where id=$1", [r.body.message_id]))[0].pc, 'false');
+  assert.equal((await processEvent(echo({ referenceId: p.panelReference(j.client_id), body: 'זהות' }), t.wdeps)).action, 'staff_takeover');
+  assert.equal((await t.q('select status from institute_wa_messages where id=$1', [r.body.message_id]))[0].status, 'failed');
 });
 
-test('echo of a reply recorded as a provider failure confirms it and takes over', async () => {
+test('echo of a reply recorded as a provider failure confirms it; the pause is still in place', async () => {
   const t = await setup();
   t.setSend('fail');
   const i = input();
   const r = await p.sendPanelReply(i, STAFF, t.deps());
   assert.equal(r.http, 502);
-  assert.equal((await t.chat()).paused_until, null);
   assert.deepEqual(await processEvent(echo({ referenceId: p.panelReference(i.client_id), body: i.text }), t.wdeps), { action: 'panel_echo' });
   const c = await t.chat();
   assert.equal(c.paused_reason, 'staff_takeover');
