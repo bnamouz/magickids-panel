@@ -191,6 +191,11 @@ export async function settleStage3(payment: UpayPaymentRow | null) {
   if (!payment || !isStage3Purpose(payment.purpose) || !['paid', 'mismatch'].includes(payment.status)) return;
   const { data, error } = await db().rpc('stage3_settle', { p_pay: payment.id });
   if (error || data !== true) throw Error('settlement_failed');
+  // Treatment payment step: a settled card payment of a held appointment confirms it (fail-soft; the
+  // parent's page and the diary reconcile again). Links of other flows are ignored there.
+  if (payment.purpose === 'payment_link' && payment.target_id) {
+    await import('@/lib/therapists/payment-step').then(m => m.onPaymentLinkSettled(payment.target_id)).catch(() => null);
+  }
 }
 export async function auditPaidStage3(payment: UpayPaymentRow, fetchImpl?: typeof fetch) {
   if (!isStage3Purpose(payment.purpose) || payment.status !== 'paid' || !payment.upay_cashierid) return;

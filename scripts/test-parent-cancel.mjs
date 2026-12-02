@@ -15,7 +15,7 @@ process.env.GOOGLE_SERVICE_ACCOUNT_JSON = '{}'; process.env.TREATMENT_CALENDAR_I
 const cache = {};
 function compile(file, overrides = {}) {
   const m = { exports: {} };
-  const shared = { '@/lib/booking/cancel-copy': 'lib/booking/cancel-copy.ts', './cancel-copy': 'lib/booking/cancel-copy.ts', '@/lib/booking/cancel-tokens': 'lib/booking/cancel-tokens.ts', '@/lib/http/read-body': 'lib/http/read-body.ts' };
+  const shared = { '@/lib/booking/cancel-copy': 'lib/booking/cancel-copy.ts', './cancel-copy': 'lib/booking/cancel-copy.ts', './payment-step-core': 'lib/therapists/payment-step-core.ts', '@/lib/booking/cancel-tokens': 'lib/booking/cancel-tokens.ts', '@/lib/http/read-body': 'lib/http/read-body.ts' };
   new Function('require', 'module', 'exports', ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText)(
     n => overrides[n] ?? (shared[n] ? (cache[shared[n]] ??= compile(shared[n])) : require(n)), m, m.exports);
   return m.exports;

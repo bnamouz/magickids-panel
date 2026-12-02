@@ -5,6 +5,7 @@ import { orderById } from '@/lib/store/orders';
 import { orderSession } from '@/lib/store/session';
 import { settleStore } from '@/lib/store/settle';
 import { isStage3Purpose, paymentLinkForSession, paymentSession, settleStage3 } from '@/lib/payments/stage3';
+import { isPlanLink } from '@/lib/therapists/payment-step';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -26,7 +27,11 @@ export async function GET(req: NextRequest) {
   const session = paymentSession(req);
   const link = r.row && isStage3Purpose(r.row.purpose) && session?.id === r.row.target_id
     ? await paymentLinkForSession(session).catch(() => null) : null;
-  const target = storeOrder ? `/store/order?lang=${storeOrder.language}${storeMatch ? '' : '&session=other'}`
+  // Treatment payment step: back to the parent's personal page, which restores its link from this tab's
+  // session storage (nothing personal in the URL; without the stored link it asks to reopen the WhatsApp link).
+  const plan = r.row?.purpose === 'payment_link' && r.row.target_id ? await isPlanLink(r.row.target_id).catch(() => false) : false;
+  const target = plan ? `/treatment-payment?lang=${link?.language ?? 'he'}&back=1`
+    : storeOrder ? `/store/order?lang=${storeOrder.language}${storeMatch ? '' : '&session=other'}`
     : r.row?.purpose === 'test' ? `/admin/upay-test?ref=${encodeURIComponent(r.row.reference)}`
     : r.row?.purpose === 'adhd_payment' && f?.request ? `/book/adhd/paid?ref=${encodeURIComponent(r.row.reference)}&lang=${lang}`
     : link?.upay_payment_id === r.row?.id && link ? `/pay/status?lang=${link.language}${link.source === 'parent' ? '&from=parent' : ''}` : '/';

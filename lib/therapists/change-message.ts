@@ -7,7 +7,7 @@ import { CHANGE_REASONS, REMOVAL_REASONS, NOTE_MAX, type ChangeReason, type Remo
 export const INSTITUTE_PHONE = '054-402-0043';
 export type Lang = 'he' | 'ar' | 'en';
 export class ChangeError extends Error {
-  constructor(message: 'invalid_reason' | 'note_required' | 'note_invalid' | 'slot_taken' | 'invalid_state' | 'busy' | 'not_assigned' | 'invalid_request' | 'unavailable', public status = 400) { super(message); }
+  constructor(message: 'invalid_reason' | 'note_required' | 'note_invalid' | 'slot_taken' | 'room_taken' | 'invalid_state' | 'busy' | 'not_assigned' | 'invalid_request' | 'unavailable', public status = 400) { super(message); }
 }
 
 export const isChangeReason = (v: unknown): v is ChangeReason => typeof v === 'string' && CHANGE_REASONS.some(r => r.key === v);

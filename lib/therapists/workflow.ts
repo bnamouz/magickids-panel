@@ -42,10 +42,14 @@ export async function runTreatmentWorker(){
  for(const r of pending.data??[]){if(!r.therapist_id){await autoAssign(r.id).catch(()=>null);}else{const t=await db.from('therapists').select('*').eq('id',r.therapist_id).maybeSingle();if(t.data)await notifyAssignment(r.id,t.data);}await db.from('treatment_requests').update({updated_at:new Date().toISOString()}).eq('id',r.id);}
  await db.from('treatment_requests').update({calendar_sync:'failed'}).eq('calendar_sync','syncing').lt('calendar_sync_started_at',new Date(Date.now()-10*60000).toISOString());
  const sync=await db.from('treatment_requests').select('id').in('calendar_sync',['pending','failed']).limit(5);for(const r of sync.data??[])await syncTreatment(r.id);
+ // Payment step: release held times whose deadline passed (dynamic import: payment-step depends on this module's siblings).
+ if(process.env.TREATMENT_PAYMENT_STEP_ENABLED==='1')await import('./payment-step').then(m=>m.expireHolds()).catch(()=>0);
  const now=Date.now(),due=await db.from('treatment_requests').select('*').eq('status','scheduled').not('therapist_id','is',null).gt('scheduled_at',new Date(now+60*60000).toISOString()).lte('scheduled_at',new Date(now+120*60000).toISOString()).limit(200);
  let accepted=0;
  for(const r of due.data??[]){
-  const current=await db.from('treatment_requests').select('status,scheduled_at,therapist_id').eq('id',r.id).single();if(current.data?.status!=='scheduled'||current.data.scheduled_at!==r.scheduled_at||current.data.therapist_id!==r.therapist_id)continue;
+  const current=await db.from('treatment_requests').select('status,scheduled_at,therapist_id,calendar_sync').eq('id',r.id).single();if(current.data?.status!=='scheduled'||current.data.scheduled_at!==r.scheduled_at||current.data.therapist_id!==r.therapist_id)continue;
+  // A time that still waits for the parent's payment choice is not a confirmed appointment: no reminder.
+  if(current.data.calendar_sync==='held')continue;
   const when=new Intl.DateTimeFormat('he-IL',{timeZone:'Asia/Jerusalem',dateStyle:'short',timeStyle:'short'}).format(new Date(r.scheduled_at));
   if(r.reminder_consent){const message=r.language==='ar'?`تذكير بموعدكم في معهد أطفال السحر بتاريخ ${when} (توقيت إسرائيل). للتغيير اتصلوا بالمعهد.`:r.language==='en'?`Reminder: your Magic Kids Institute appointment is on ${when} (Israel time). Contact the institute for changes.`:`תזכורת: נקבע לכם טיפול במכון ילדי הקסם בתאריך ${when} (שעון ישראל). לשינויים פנו למכון.`;
    // Personal cancellation link (same text as the time-set message), only for an assigned therapist.

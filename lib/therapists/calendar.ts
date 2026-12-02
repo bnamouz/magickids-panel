@@ -17,6 +17,14 @@ export async function syncTreatment(id:string){
  const claim=await db.from('treatment_requests').update({calendar_sync:'syncing',calendar_sync_started_at:new Date().toISOString()}).eq('id',id).in('calendar_sync',['pending','failed']).select('*').maybeSingle();
  if(claim.error)return 'failed';if(!claim.data)return 'unchanged';
  const r=claim.data;
+ // Payment step: a time that waits for the parent's payment choice is held in the database
+ // only (calendar_sync 'held'). The event is written once the plan is confirmed.
+ if(r.status==='scheduled'){
+  const plan=await db.from('treatment_payment_plans').select('status').eq('request_id',id).maybeSingle();
+  // Before the migration the table is missing; that is only an error while the step is switched on.
+  if(plan.error&&process.env.TREATMENT_PAYMENT_STEP_ENABLED==='1'){await db.from('treatment_requests').update({calendar_sync:'failed'}).eq('id',id).eq('calendar_sync','syncing');return 'failed';}
+  if(plan.data?.status==='awaiting'){await db.from('treatment_requests').update({calendar_sync:'held'}).eq('id',id).eq('calendar_sync','syncing');return 'held';}
+ }
  // Opt-in therapists have an explicit calendar. Never silently use ADHD for
  // new legacy/manual bookings of an opted-in therapist.
  const profile=r.therapist_id?await db.from('therapist_booking_profiles').select('calendar_id').eq('therapist_id',r.therapist_id).maybeSingle():null;
@@ -29,7 +37,8 @@ export async function syncTreatment(id:string){
   const c=getCalendarClient();
   let nextEventId=eventId;
   if(r.status==='closed'){
-   await deleteOwn(c,calendarId,eventId,r.id);
+   // A finished session keeps its event (marked "הסתיים"); only a closed referral loses it.
+   if(!r.completed_at)await deleteOwn(c,calendarId,eventId,r.id);
   }else if(r.status!=='scheduled'&&r.calendar_event_id){
    // Cancelled appointment (patient waits for a new time): remove the stored
    // event. Google keeps a deleted ID as a 'cancelled' tombstone, so a later
@@ -42,4 +51,18 @@ export async function syncTreatment(id:string){
   }
   const saved=await db.from('treatment_requests').update({calendar_id:calendarId,calendar_event_id:nextEventId,calendar_sync:'synced',calendar_synced_at:new Date().toISOString()}).eq('id',id).eq('calendar_sync','syncing');return saved.error?'failed':'synced';
  }catch{await db.from('treatment_requests').update({calendar_sync:'failed'}).eq('id',id);return 'failed';}
+}
+/** Marks the calendar event of a finished session (title prefix and a payment note). Fail-soft: 'skipped' or 'failed'. */
+export async function markEventCompleted(id:string,note:string){
+ if(!calendarConfigured())return 'skipped';
+ const r=await getSupabaseAdmin().from('treatment_requests').select('id,therapist,calendar_id,calendar_event_id,calendar_sync,status,completed_at').eq('id',id).maybeSingle();
+ if(r.error||!r.data||r.data.status!=='closed'||!r.data.completed_at||r.data.calendar_sync!=='synced'||!r.data.calendar_id||!r.data.calendar_event_id)return 'skipped';
+ try{
+  const c=getCalendarClient(),calendarId=r.data.calendar_id as string,eventId=r.data.calendar_event_id as string;
+  const marker=(await c.events.get({calendarId,eventId})).data.extendedProperties?.private?.treatmentRequest;
+  if(marker!==id)return 'skipped';
+  await c.events.patch({calendarId,eventId,sendUpdates:'none',requestBody:{summary:`הסתיים · טיפול במכון · ${r.data.therapist}`,
+   description:`${note}\nפרטי הפנייה זמינים לצוות בלבד: https://app.magickidsinstitute.com/admin/treatments`}});
+  return 'updated';
+ }catch{return 'failed';}
 }

@@ -6,6 +6,7 @@ import { notifyAssignment } from './workflow';
 import { parentPayEnabled } from '@/lib/payments/stage3';
 import { cancelUrlOrNull } from '@/lib/booking/cancel-tokens';
 import { cancelBlock } from '@/lib/booking/cancel-copy';
+import { planUrl } from './payment-step-core';
 
 /** Reference prices shown to parents (₪, VAT included). COGFUN is only
  *  offered by therapists whose profile pricing lists it. */
@@ -91,10 +92,15 @@ export async function therapistTimeStatus(id: string, token: string) {
   // A cancelled appointment returns the request to 'contacted'; the newest change row tells it apart from "no time yet".
   const last = d.status === 'contacted' ? await db.from('treatment_request_changes').select('kind,actor').eq('request_id', d.id).order('created_at', { ascending: false }).limit(1).maybeSingle() : null;
   const cancelled = last?.data?.kind === 'cancelled';
-  const status = d.status === 'closed' ? 'closed' : d.status === 'scheduled' ? (d.calendar_sync === 'synced' ? 'confirmed' : 'syncing') : cancelled ? 'cancelled' : 'awaiting_time';
+  // 'held' = the time waits for the parent's payment choice (lib/therapists/payment-step.ts).
+  const held = d.status === 'scheduled' && d.calendar_sync === 'held';
+  const plan = held ? await db.from('treatment_payment_plans').select('status,token_version').eq('request_id', d.id).maybeSingle() : null;
+  let payment_url: string | null = null;
+  try { if (plan?.data?.status === 'awaiting') payment_url = planUrl(d.id, plan.data.token_version as string, 'he'); } catch { /* secret missing: no link */ }
+  const status = d.status === 'closed' ? 'closed' : d.status === 'scheduled' ? (d.calendar_sync === 'synced' ? 'confirmed' : held ? 'awaiting_payment' : 'syncing') : cancelled ? 'cancelled' : 'awaiting_time';
   const can_cancel = d.status === 'scheduled' && !!d.therapist_id && !!d.scheduled_at && Date.parse(d.scheduled_at) > Date.now();
   const line = (d.availability ?? '').split('\n')[0];
-  return { mode: 'therapist_time' as const, id: d.id, status, starts_at: d.scheduled_at, service: line.startsWith(SERVICE_PREFIX) ? line.slice(SERVICE_PREFIX.length) : null, contact_phone,
+  return { mode: 'therapist_time' as const, id: d.id, status, payment_url, starts_at: d.scheduled_at, service: line.startsWith(SERVICE_PREFIX) ? line.slice(SERVICE_PREFIX.length) : null, contact_phone,
     ends_at: d.scheduled_at ? new Date(Date.parse(d.scheduled_at) + (d.duration_minutes ?? 0) * 60000).toISOString() : null,
     duration: d.duration_minutes, created_at: d.created_at, can_cancel, cancelled_by: cancelled ? ((last?.data?.actor ?? 'staff') as 'parent' | 'therapist' | 'staff') : null };
 }
@@ -117,7 +123,7 @@ export async function notifyTherapistTimeSet(requestId: string, slug?: string) {
   const lines = [
     `שלום ${d.contact_name},`,
     `נקבע לכם מפגש ${label} עם ${first} במכון ילדי הקסם עבור ${d.patient_name}:`,
-    `יום ${fmtDate(d.scheduled_at)} בשעה ${fmtTime(d.scheduled_at)} (${d.duration_minutes} דקות).`,
+    `${fmtDate(d.scheduled_at)} בשעה ${fmtTime(d.scheduled_at)} (${d.duration_minutes} דקות).`,
     price && price.price !== null ? `עלות המפגש: ${price.price} ₪${price.note ? ' ' + price.note : ''}.` : '',
     treatmentConfirmationPaymentLine(),
     `כתובת: ${INSTITUTE_ADDRESS}`,

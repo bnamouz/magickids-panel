@@ -32,10 +32,14 @@ export async function reconcileCalendars(){
   const reservations=await db.from('v_calendar_reservations').select('*').gt('ends_at',now).order('starts_at').limit(51);
   if(reservations.error)throw reservations.error;
   report.truncated=report.truncated||(reservations.data?.length??0)>50;
+  // Treatment times that wait for the parent's payment choice have no calendar event by design.
+  const heldRows=await db.from('treatment_requests').select('id').eq('status','scheduled').eq('calendar_sync','held');
+  const held=new Set<string>((heldRows.data??[]).map(r=>r.id as string));
   const seen=new Set<string>();const calendar=getCalendarClient();
   for(const row of (reservations.data??[]).slice(0,50)){
    if(Date.now()>deadline){report.truncated=true;break;}
    if(!['confirmed','approved','scheduled'].includes(row.status))continue;
+   if(row.source==='treatment_requests'&&held.has(row.id))continue;
    if(!row.calendar_id||!row.event_id){report.mismatches++;report.issues.push(row.source+':'+row.id);continue;}
    const key=row.calendar_id+':'+row.event_id;if(seen.has(key))continue;seen.add(key);
    try{

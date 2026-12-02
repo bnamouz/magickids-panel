@@ -46,6 +46,7 @@ export const appointmentErrors: Partial<Record<string, string>> = {
   note_required: 'כשבוחרים בסיבה ״אחר״, יש להוסיף פירוט.',
   note_invalid: `הזיני עד ${NOTE_MAX} תווים, ללא קישורים או תווים מיוחדים שאינם נתמכים.`,
   slot_taken: 'המועד כבר אינו פנוי. רענני את הזמינות ובחרי מועד אחר.',
+  room_taken: 'החדר שנקבע לתור תפוס במועד הזה. בחרי מועד אחר.',
   invalid_state: 'מצב הפנייה השתנה. רענני את הרשימה לפני שתנסי שוב.',
   busy: 'הפנייה בטיפול כעת. המתיני מעט ורענני לפני ניסיון נוסף.',
   not_assigned: 'הפנייה אינה מוקצית לך.',
@@ -69,6 +70,8 @@ export function appointmentResultText(result: AppointmentResult) {
       : 'הפנייה הוסרה מהרשימה.';
   const calendar = result.calendar === 'synced'
     ? 'יומן Google עודכן.'
+    : result.calendar === 'held'
+      ? 'התור עדיין ממתין לבחירת תשלום של ההורים ויירשם ביומן לאחר הבחירה.'
     : result.calendar === 'none' || result.calendar === 'skipped'
       ? 'לא נדרש עדכון ביומן Google.'
       : result.calendar === 'not_configured'
