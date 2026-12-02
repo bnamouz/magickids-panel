@@ -38,7 +38,7 @@ Requires `BOOKING_HASH_SECRET` (personal links) and the migration `2026120215000
 - **Cycles**: every card attempt carries the plan version it was opened for. When an appointment is cancelled and the therapist later sets a new time for the same request, the new plan starts at zero. Money of the earlier cycle is listed on the admin page for a refund or credit decision and never confirms the new appointment.
 - **Staff-made appointments** from the admin page are confirmed at once, without a payment step.
 - **Manual confirmation** of a waiting appointment: staff only, from the therapist's diary ("payment agreed with the staff").
-- **Rooms**: six rows in `institute_rooms` (doctor, treatment, psychologist, workshop area, classroom and music, art therapy). A database guard refuses two scheduled sessions in the same room at overlapping times. Occupancy covers treatment sessions only; the doctor's appointments are not included.
+- **Rooms**: five rows in `institute_rooms` (doctor, treatment, psychologist, workshop area, and one shared classroom used for lessons, music and art therapy). A database guard refuses two scheduled sessions in the same room at overlapping times. Occupancy covers treatment sessions only; the doctor's appointments are not included.
 - **Cancellation after a deposit**: no automatic refund. The admin page lists the case as "refund decision needed".
 
 ## Where staff see it

@@ -174,7 +174,7 @@ test('setup: production-like tables, then the migration as written', async () =>
   await pg.query("insert into therapist_booking_profiles values($1,'treat-cal'),($2,'other-cal')", [THERAPIST, OTHER]);
   await pg.exec(fs.readFileSync('supabase/migrations/20261202150000_treatment_payment_step.sql', 'utf8'));
   const rooms = (await pg.query('select key,label_he from institute_rooms order by sort')).rows;
-  assert.deepEqual(rooms.map(r => r.key), ['doctor', 'treatment', 'psychologist', 'workshop', 'classroom', 'art']);
+  assert.deepEqual(rooms.map(r => r.key), ['doctor', 'treatment', 'psychologist', 'workshop', 'classroom']);
   for (const f of ['open_treatment_plan(uuid,uuid,integer,timestamptz)', 'confirm_treatment_plan(uuid,text,text,uuid)', 'release_treatment_hold(uuid,uuid,text)', 'complete_treatment_session(uuid,uuid,boolean)']) {
     assert.equal((await one(`select has_function_privilege('anon','public.${f}','EXECUTE') a`)).a, false, f);
     assert.equal((await one(`select has_function_privilege('authenticated','public.${f}','EXECUTE') a`)).a, false, f);
@@ -646,8 +646,8 @@ test('therapist diary: scheduling holds the time with room and price; without th
   const b = await request({ therapist_id: OTHER, therapist: 'דנה לוי' });
   await assert.rejects(referral.scheduleReferral(b, OTHER, start, null, 'other', { room: 'treatment', priceAgorot: 30000 }), e => e.message === 'room_taken');
   assert.equal((await row(b)).status, 'contacted');
-  assert.deepEqual(await referral.scheduleReferral(b, OTHER, start, null, 'other', { room: 'art' }), { status: 'confirmed', planned: false });
-  r = await row(b); assert.equal(r.calendar_sync, 'synced'); assert.equal(r.room, 'art'); assert.ok(events.has('other-cal/' + r.calendar_event_id) || events.has('treat-cal/' + r.calendar_event_id));
+  assert.deepEqual(await referral.scheduleReferral(b, OTHER, start, null, 'other', { room: 'classroom' }), { status: 'confirmed', planned: false });
+  r = await row(b); assert.equal(r.calendar_sync, 'synced'); assert.equal(r.room, 'classroom'); assert.ok(events.has('other-cal/' + r.calendar_event_id) || events.has('treat-cal/' + r.calendar_event_id));
   // A session that starts within three hours skips the payment step.
   const soon = future(2), c = await request();
   slots = [{ start: soon, end: new Date(Date.parse(soon) + 45 * 60000).toISOString(), duration: 45 }];
@@ -656,7 +656,7 @@ test('therapist diary: scheduling holds the time with room and price; without th
   // Room occupancy: every scheduled treatment with its room, own rows marked, never a name.
   const busy = await ps.occupancy(THERAPIST);
   assert.equal(busy.length, 3);
-  assert.deepEqual(busy.find(x => x.start === new Date(start).toISOString() && x.room === 'art'), { start: new Date(start).toISOString(), end, room: 'art', mine: false });
+  assert.deepEqual(busy.find(x => x.start === new Date(start).toISOString() && x.room === 'classroom'), { start: new Date(start).toISOString(), end, room: 'classroom', mine: false });
   assert.equal(busy.filter(x => x.mine).length, 2);
   assert.deepEqual(Object.keys(busy[0]).sort(), ['end', 'mine', 'room', 'start']);
   // Diary extras and the parent's tracking status of the held time.

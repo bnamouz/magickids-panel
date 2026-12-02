@@ -16,7 +16,7 @@ revoke all on public.institute_rooms from public,anon,authenticated;
 grant select,insert,update on public.institute_rooms to service_role;
 insert into public.institute_rooms(key,label_he,sort) values
  ('doctor','חדר רופא',10),('treatment','חדר טיפולים',20),('psychologist','חדר פסיכולוג',30),
- ('workshop','שטח הסדנאות',40),('classroom','כיתת לימוד ומוזיקה',50),('art','חדר תרפיה באומנות',60);
+ ('workshop','שטח הסדנאות',40),('classroom','כיתת לימוד, מוזיקה ותרפיה באומנות',50);
 
 alter table public.treatment_requests
  add column room text references public.institute_rooms(key),
