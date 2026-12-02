@@ -150,7 +150,7 @@ export function StoreCheckout({ lang }: { lang: StoreLang }) {
   const t = storeCopy[lang], copy = storeDetailsCopy[lang], basket = useBasket(lang);
   const [attempt, setAttempt] = useState<StoreAttempt | 'blocked' | null | undefined>(undefined);
   const [storageError, setStorageError] = useState(false);
-  const [problem, setProblem] = useState<'invalid' | 'busy' | 'priceChanged' | 'checkoutUnknown' | 'limit' | 'submitError' | null>(null);
+  const [problem, setProblem] = useState<'invalid' | 'address' | 'busy' | 'priceChanged' | 'checkoutUnknown' | 'limit' | 'submitError' | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const submitLock = useRef(false);
   const notice = useRef<HTMLParagraphElement>(null);
@@ -179,7 +179,8 @@ export function StoreCheckout({ lang }: { lang: StoreLang }) {
     const form = new FormData(e.currentTarget);
     const phone = storeMobile(form.get('phone'));
     const address = storeAddress(form);
-    if (!phone || !address || form.get('agree') !== 'on') { setProblem('invalid'); return; }
+    if (!phone || form.get('agree') !== 'on') { setProblem('invalid'); return; }
+    if (!address) { setProblem('address'); return; }
     const key = crypto.randomUUID();
     if (!saveStoreAttempt({ key })) { setAttempt('blocked'); setStorageError(true); return; }
     submitLock.current = true;
@@ -237,27 +238,28 @@ export function StoreCheckout({ lang }: { lang: StoreLang }) {
       {!contact.todo && <p>{t.orderHelp} <a className="mks-link" href={`tel:${contact.value.replace(/[^+\d]/g, '')}`}><bdi dir="ltr">{contact.value}</bdi></a></p>}
     </div>}
     {ready && attempt === null && <div className="mks-sheet mt-3">
-      <form className="mks-card mks-panel" onSubmit={submit}>
+      <form id="mks-checkout-form" className="mks-card mks-panel" onSubmit={submit}>
         <label className="mks-field">{t.name}<input name="name" autoComplete="name" required minLength={2} maxLength={100} /></label>
         <div className="grid gap-1"><label className="mks-field">{t.phone}<input name="phone" type="tel" autoComplete="tel" dir="ltr" required minLength={10} maxLength={20} aria-describedby="mks-phone-help" /></label><p className="text-sm text-slate-700" id="mks-phone-help">{t.phoneHelp}</p></div>
         <label className="mks-field">{t.email}<input name="email" type="email" autoComplete="email" dir="ltr" maxLength={254} /></label>
         <fieldset className="mks-panel">
           <legend className="font-bold">{t.addressTitle}</legend>
           <label className="mks-field">{t.city}<input name="city" dir="auto" autoComplete="address-level2" required minLength={ADDRESS_LIMITS.city[0]} maxLength={ADDRESS_LIMITS.city[1]} /></label>
-          <label className="mks-field">{t.street}<input name="street" dir="auto" autoComplete="address-line1" required minLength={ADDRESS_LIMITS.street[0]} maxLength={ADDRESS_LIMITS.street[1]} /></label>
+          <label className="mks-field">{t.street}<input name="street" dir="auto" autoComplete="street-address" required minLength={ADDRESS_LIMITS.street[0]} maxLength={ADDRESS_LIMITS.street[1]} /></label>
           <label className="mks-field">{t.unit}<input name="unit" dir="auto" autoComplete="address-line2" maxLength={ADDRESS_LIMITS.unit[1]} /></label>
-          <label className="mks-field">{t.zip}<input name="zip" dir="ltr" inputMode="numeric" autoComplete="postal-code" maxLength={8} pattern="[0-9٠-٩۰-۹]{7}" /></label>
+          <label className="mks-field">{t.zip}<input name="zip" dir="ltr" inputMode="numeric" autoComplete="postal-code" maxLength={12} /></label>
         </fieldset>
         <div className="grid gap-1"><label className="mks-field">{t.note}<textarea name="note" dir="auto" rows={2} maxLength={300} aria-describedby="mks-note-help" /></label><p className="text-sm text-slate-700" id="mks-note-help">{t.noteHelp}</p></div>
         <p className="mks-notice"><StoreBusinessText text={t.privacyNotice} lang={lang} /> <a className="mks-link" href={`${storeHref('/store/terms', lang)}#privacy`} target="_blank" rel="noopener noreferrer">{t.privacy}</a></p>
         <label className="mks-check"><input type="checkbox" name="agree" required /><span>{t.consent}</span></label>
         <a className="mks-link w-fit text-sm" href={storeHref('/store/terms', lang)} target="_blank" rel="noopener noreferrer">{t.consentLink}</a>
-        <button className="mks-button" disabled={submitting} type="submit">{submitting ? t.paying : t.pay}</button>
-        <p className="text-sm text-slate-700">{t.cardNote}</p>
       </form>
-      <Summary lang={lang} lines={basket.lines} items={basket.items} total={basket.total} />
+      <Summary lang={lang} lines={basket.lines} items={basket.items} total={basket.total}>
+        <button className="mks-button" disabled={submitting} type="submit" form="mks-checkout-form">{submitting ? t.paying : t.pay}</button>
+        <p className="text-sm text-slate-700">{t.cardNote}</p>
+      </Summary>
     </div>}
-    {problem && problem !== 'checkoutUnknown' && <p className="mks-notice mks-error mt-3" role="alert" ref={notice} tabIndex={-1}>{problem === 'invalid' || problem === 'busy' ? copy[problem] : t[problem]}</p>}
+    {problem && problem !== 'checkoutUnknown' && <p className="mks-notice mks-error mt-3" role="alert" ref={notice} tabIndex={-1}>{problem === 'address' ? t.errors.address : problem === 'invalid' || problem === 'busy' ? copy[problem] : t[problem]}</p>}
     <a className="mks-link mt-3 inline-flex min-h-11 items-center" href={storeHref('/store/cart', lang)}>{t.openCart}</a>
   </>;
 }

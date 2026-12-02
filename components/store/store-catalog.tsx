@@ -47,6 +47,7 @@ export function StoreCatalog({ products, lang }: { products: PublicProduct[]; la
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img className="mks-hero-image" src={hero.src} alt={b.imageAlt} width={1313} height={876} fetchPriority="high" />
     </section>
+    <div className="mt-3"><Delivery lang={lang} detail /></div>
     <section aria-labelledby="mks-catalog-heading" id="mks-products">
       <div className="mks-section-head">
         <h2 id="mks-catalog-heading">{t.catalogTitle}</h2>
