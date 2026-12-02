@@ -27,7 +27,8 @@ function compile(file, overrides = {}) {
 const pg = new PGlite();
 const RPC = { open_treatment_plan: ['p_id', 'p_therapist', 'p_price', 'p_hold'], confirm_treatment_plan: ['p_id', 'p_method', 'p_share', 'p_staff'],
   release_treatment_hold: ['p_id', 'p_change', 'p_reason'], complete_treatment_session: ['p_id', 'p_therapist', 'p_cash'],
-  schedule_treatment_request: ['p_id', 'p_start', 'p_duration', 'p_therapist', 'p_staff'] };
+  schedule_treatment_request: ['p_id', 'p_start', 'p_duration', 'p_therapist', 'p_staff'],
+  mark_treatment_cash_received: ['p_id'], bind_treatment_plan_link: ['p_id', 'p_link', 'p_kind', 'p_version'] };
 function orSql(expr, param) {
   return expr.split(',').map(t => {
     const [col, o, ...v] = t.split('.'); const val = v.join('.');
@@ -483,6 +484,140 @@ test('staff confirmation and cash at the session', async () => {
   assert.equal(await ps.adminCashReceived(c.id, staff), 'saved'); assert.equal(await ps.adminCashReceived(c.id, staff), 'invalid_state');
   assert.equal((await ps.adminPlans()).find(x => x.id === c.id).attention, null);
   assert.equal(await ps.adminCashReceived(h.id, staff), 'invalid_state', 'not before the session is finished');
+});
+
+/** UPAY captured a specific checkout (possibly an old one); the settlement hook runs as in production. */
+async function captureLink(l) {
+  await pg.query("update upay_payments set status='paid' where id=$1", [l.upay_payment_id]);
+  await stage3['@/lib/payments/stage3'].settleStage3({ id: l.upay_payment_id, status: 'paid' });
+  await ps.onPaymentLinkSettled(l.id);
+  return one('select * from payment_links where id=$1', [l.id]);
+}
+const attention = async id => (await ps.adminPlans()).find(x => x.id === id).attention;
+
+test('a new time for a cancelled appointment starts clean: the earlier deposit never confirms it', async () => {
+  const h = await held();
+  await ps.parentAct(h.id, h.token, { action: 'card', share: 'deposit' }, 'https://app.test'); await capture(h.id);
+  assert.equal((await plan(h.id)).status, 'confirmed');
+  // Cancelled (the trigger voids the plan); staff decide about the refund.
+  await pg.query("update treatment_requests set status='contacted',scheduled_at=null,calendar_sync='none' where id=$1", [h.id]);
+  assert.equal((await plan(h.id)).status, 'void'); assert.equal(await attention(h.id), 'refund');
+  // The therapist sets a new time for the same request.
+  const start = future(200);
+  await pg.query("update treatment_requests set status='scheduled',scheduled_at=$2,calendar_sync='held' where id=$1", [h.id, start]);
+  assert.equal(await ps.openPlan(h.id, THERAPIST, 30000, start), 'opened');
+  const p = await plan(h.id), token = core.planToken(h.id, p.token_version);
+  assert.equal(await ps.parentView(h.id, h.token), null, 'the old link stops working');
+  let v = await ps.parentView(h.id, token);
+  assert.equal(v.state, 'choose'); assert.equal(v.paid, 0); assert.equal(v.balance, 300);
+  assert.equal(await ps.reconcilePlan(h.id), 'awaiting', 'old money does not confirm the new appointment');
+  await ps.expireHolds(); assert.equal((await plan(h.id)).status, 'awaiting');
+  assert.equal(await attention(h.id), 'prior', 'the earlier payment stays listed for a staff decision');
+  // The parent can choose freely again.
+  const act = await ps.parentAct(h.id, token, { action: 'cash' }, 'https://app.test');
+  assert.equal(act.error, null); assert.equal(act.view.state, 'confirmed'); assert.equal((await plan(h.id)).method, 'cash');
+});
+
+test('cash recorded for the balance closes the card option: no second charge is offered or counted', async () => {
+  const staff = randomUUID();
+  const d = await held();
+  await ps.parentAct(d.id, d.token, { action: 'card', share: 'deposit' }, 'https://app.test'); await capture(d.id);
+  await pg.query("update treatment_requests set scheduled_at=now()-interval '50 minutes' where id=$1", [d.id]);
+  await ps.completeSession(d.id, THERAPIST, false);
+  await pg.query("update treatment_payment_plans set checkout_started_at=now()-interval '1 hour' where request_id=$1", [d.id]); // the deposit was paid long before the session
+  // The parent opens the balance checkout and leaves the tab open; the family then pays in cash at the desk.
+  const opened = await ps.parentAct(d.id, d.token, { action: 'card', share: 'balance' }, 'https://app.test');
+  assert.ok(opened.checkout); const balance = (await links(d.id)).at(-1); assert.equal(balance.kind, 'balance'); assert.equal(balance.amount_agorot, 24000);
+  assert.equal(await ps.adminCashReceived(d.id, staff), 'saved');
+  assert.ok((await one('select revoked_at from payment_links where id=$1', [balance.id])).revoked_at, 'the open checkout is closed with the cash record');
+  // A fresh checkout is refused, on the page and on a direct request.
+  const again = await ps.parentAct(d.id, d.token, { action: 'card', share: 'balance' }, 'https://app.test');
+  assert.equal(again.checkout, null); assert.equal(again.error, 'closed'); assert.equal(again.view.state, 'done');
+  assert.equal((await links(d.id)).length, 2);
+  // The old tab is submitted anyway: the capture is not counted and waits for staff review.
+  const late = await captureLink(balance);
+  assert.equal(late.paid_at, null); assert.equal(late.review_reason, 'late'); assert.equal(await attention(d.id), 'review');
+  // Same when the therapist ticks "received in cash" while finishing the session.
+  const e = await held();
+  await ps.parentAct(e.id, e.token, { action: 'card', share: 'deposit' }, 'https://app.test'); await capture(e.id);
+  await pg.query("update treatment_requests set scheduled_at=now()-interval '50 minutes' where id=$1", [e.id]);
+  await ps.completeSession(e.id, THERAPIST, true);
+  await pg.query("update treatment_payment_plans set checkout_started_at=now()-interval '1 hour' where request_id=$1", [e.id]);
+  const no = await ps.parentAct(e.id, e.token, { action: 'card', share: 'balance' }, 'https://app.test');
+  assert.equal(no.checkout, null); assert.equal(no.error, 'closed');
+  // A session that was paid in full by card cannot be marked as paid in cash as well.
+  const f = await held();
+  await ps.parentAct(f.id, f.token, { action: 'card', share: 'full' }, 'https://app.test'); await capture(f.id);
+  await pg.query("update treatment_requests set scheduled_at=now()-interval '50 minutes' where id=$1", [f.id]);
+  await ps.completeSession(f.id, THERAPIST, true);
+  assert.equal((await plan(f.id)).cash_received_at, null); assert.equal(await ps.adminCashReceived(f.id, staff), 'invalid_state');
+});
+
+test('an open card checkout is closed when the plan is decided another way', async () => {
+  const staff = randomUUID();
+  const open = async () => { const h = await held(); const a = await ps.parentAct(h.id, h.token, { action: 'card', share: 'full' }, 'https://app.test'); assert.ok(a.checkout);
+    const l = (await links(h.id)).at(-1);
+    await pg.query("update payment_links set created_at=now()-interval '6 minutes' where id=$1", [l.id]); return { ...h, link: l }; };
+  const revoked = async l => !!(await one('select revoked_at from payment_links where id=$1', [l.id])).revoked_at;
+  // The parent switches to cash while the card page is still open in another tab.
+  const a = await open();
+  assert.equal((await ps.parentAct(a.id, a.token, { action: 'cash' }, 'https://app.test')).error, null);
+  assert.ok(await revoked(a.link));
+  const lateA = await captureLink(a.link);
+  assert.equal(lateA.paid_at, null); assert.equal(lateA.review_reason, 'late');
+  assert.equal((await plan(a.id)).method, 'cash'); assert.equal(await attention(a.id), 'review');
+  // Staff confirm by hand.
+  const b = await open();
+  assert.equal(await ps.staffConfirm(b.id, THERAPIST, staff), 'confirmed'); assert.ok(await revoked(b.link));
+  // The parent declines the time.
+  const c = await open();
+  assert.equal((await ps.parentAct(c.id, c.token, { action: 'decline' }, 'https://app.test')).error, null); assert.ok(await revoked(c.link));
+  // The appointment is cancelled.
+  const d = await open();
+  await pg.query("update treatment_requests set status='contacted',scheduled_at=null,calendar_sync='none' where id=$1", [d.id]);
+  assert.equal((await plan(d.id)).status, 'void'); assert.ok(await revoked(d.link));
+  // A checkout created for a plan that changed meanwhile is closed before the parent gets it.
+  const e = await held(), stale = (await plan(e.id)).token_version;
+  await ps.parentAct(e.id, e.token, { action: 'cash' }, 'https://app.test');
+  const orphan = randomUUID();
+  await pg.query("insert into payment_links(id,category,name,child_name,phone,language,amount_agorot,token_hash,idempotency_key,expires_at) select $1,category,name,child_name,phone,language,amount_agorot,md5(random()::text)||md5(random()::text),gen_random_uuid(),now()+interval '30 minutes' from payment_links limit 1", [orphan]);
+  assert.equal((await one('select public.bind_treatment_plan_link($1,$2,$3,$4) v', [e.id, orphan, 'full', stale])).v, 'closed');
+  assert.ok(await revoked({ id: orphan })); assert.equal((await links(e.id)).length, 0);
+});
+
+test('verified card money is never released or overridden: the appointment is confirmed by card', async () => {
+  // The capture was settled, but the confirmation step did not run yet (e.g. a transient failure).
+  const settledOnly = async () => { const h = await held(); await ps.parentAct(h.id, h.token, { action: 'card', share: 'deposit' }, 'https://app.test');
+    const l = (await links(h.id)).at(-1);
+    await pg.query("update upay_payments set status='paid' where id=$1", [l.upay_payment_id]);
+    await stage3['@/lib/payments/stage3'].settleStage3({ id: l.upay_payment_id, status: 'paid' });
+    assert.equal((await plan(h.id)).status, 'awaiting'); return h; };
+  // The hold is due at that moment: the database refuses to release it, and the lazy worker confirms it.
+  const a = await settledOnly();
+  await pg.query("update treatment_payment_plans set hold_expires_at=now()-interval '1 minute' where request_id=$1", [a.id]);
+  assert.equal((await one("select public.release_treatment_hold($1,$2,'payment_hold_expired') v", [a.id, randomUUID()])).v, 'paid');
+  assert.equal((await one("select public.release_treatment_hold($1,$2,'payment_declined') v", [a.id, randomUUID()])).v, 'paid');
+  assert.equal((await row(a.id)).status, 'scheduled');
+  await ps.expireHolds();
+  let p = await plan(a.id); assert.equal(p.status, 'confirmed'); assert.equal(p.method, 'card'); assert.equal(p.share, 'deposit');
+  // A cash confirmation at that moment (parent or staff) becomes a card confirmation.
+  const b = await settledOnly();
+  assert.equal((await one("select public.confirm_treatment_plan($1,'cash',null,null) v", [b.id])).v, 'paid');
+  assert.equal(await ps.staffConfirm(b.id, THERAPIST, randomUUID()), 'already');
+  p = await plan(b.id); assert.equal(p.status, 'confirmed'); assert.equal(p.method, 'card'); assert.equal(p.confirmed_by, null);
+  // And the database never confirms by card without verified money.
+  const c = await held();
+  assert.equal((await one("select public.confirm_treatment_plan($1,'card','deposit',null) v", [c.id])).v, 'unpaid');
+  assert.equal((await plan(c.id)).status, 'awaiting');
+});
+
+test('lock order: every plan function takes the appointment row before the plan row', () => {
+  const sql = fs.readFileSync('supabase/migrations/20261202150000_treatment_payment_step.sql', 'utf8');
+  for (const name of ['confirm_treatment_plan', 'release_treatment_hold', 'complete_treatment_session', 'mark_treatment_cash_received', 'bind_treatment_plan_link']) {
+    const body = sql.slice(sql.indexOf(`create function public.${name}(`)); const end = body.indexOf('end $$;');
+    const fn = body.slice(0, end), req = fn.indexOf('from public.treatment_requests where id=p_id for update'), pl = fn.indexOf('from public.treatment_payment_plans where request_id=p_id');
+    assert.ok(req > 0 && pl > req, name);
+  }
 });
 
 test('therapist diary: scheduling holds the time with room and price; without the price it is confirmed as before', async () => {

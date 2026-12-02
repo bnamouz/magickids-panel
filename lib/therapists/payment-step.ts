@@ -23,21 +23,24 @@ const REQ = 'id,therapist_id,therapist,status,scheduled_at,duration_minutes,cont
 type Req = { id: string; therapist_id: string | null; therapist: string | null; status: string; scheduled_at: string | null; duration_minutes: number | null;
   contact_name: string; patient_name: string; phone: string; language: string; availability: string | null; calendar_sync: string;
   calendar_event_id: string | null; room: string | null; completed_at: string | null; followup_of: string | null };
-type Paid = { paid: number; review: boolean; inflight: boolean };
+/** `paid`/`review`/`inflight` describe the current cycle of the plan. `prior` = card money (or a capture under
+ *  review) of an earlier cycle of the same request, e.g. a deposit of an appointment that was cancelled. */
+type Paid = { paid: number; review: boolean; inflight: boolean; prior: boolean };
 /** A hosted checkout that was opened this recently and has no result yet blocks a second one. */
 const INFLIGHT_MS = 5 * 60_000;
 /** Lifetime of one hosted checkout; matches the 'paying' window of release_treatment_hold. */
 const ATTEMPT_MS = 30 * 60_000;
-const NONE: Paid = { paid: 0, review: false, inflight: false };
+const NONE: Paid = { paid: 0, review: false, inflight: false, prior: false };
 
 /** Card is offered only while parent card payments are switched on and UPAY is configured. */
 export const cardAvailable = () => parentPayEnabled();
 
 /** Verified card money per request, plus whether a capture is under review or a checkout is still open. */
-async function paidState(requestIds: string[]): Promise<Record<string, Paid>> {
+async function paidState(plans: Pick<PlanRow, 'request_id' | 'token_version'>[]): Promise<Record<string, Paid>> {
   const out: Record<string, Paid> = {};
-  if (!requestIds.length) return out;
-  const bound = await db().from('treatment_plan_links').select('link_id,request_id').in('request_id', requestIds);
+  if (!plans.length) return out;
+  const versionOf = new Map(plans.map(p => [p.request_id, p.token_version]));
+  const bound = await db().from('treatment_plan_links').select('link_id,request_id,plan_version').in('request_id', [...versionOf.keys()]);
   if (bound.error) throw new Error('unavailable');
   const ids = (bound.data ?? []).map(b => b.link_id as string);
   if (!ids.length) return out;
@@ -53,6 +56,8 @@ async function paidState(requestIds: string[]): Promise<Record<string, Paid>> {
     if (!l) continue;
     const s = out[b.request_id as string] ??= { ...NONE };
     const status = l.upay_payment_id ? statusOf.get(l.upay_payment_id as string) : undefined;
+    // An earlier cycle never counts for this appointment; its money only needs a staff decision.
+    if (b.plan_version !== versionOf.get(b.request_id as string)) { if (l.paid_at || l.review_reason || status === 'mismatch' || status === 'paid') s.prior = true; continue; }
     if (l.review_reason || status === 'mismatch') s.review = true;
     else if (l.paid_at) s.paid += l.amount_agorot as number;
     // Verified but not settled yet, or opened a moment ago and still without a result.
@@ -69,7 +74,7 @@ export async function loadPlan(requestId: string) {
   if (p.error || r.error) throw new Error('unavailable');
   if (!p.data || !r.data) return null;
   const plan = p.data as PlanRow, request = r.data as Req;
-  const paid = (await paidState([requestId]))[requestId] ?? NONE;
+  const paid = (await paidState([plan]))[requestId] ?? NONE;
   return { plan, request, paid, summary: summarize(plan, paid.paid, request.scheduled_at, paid.review) };
 }
 
@@ -116,7 +121,7 @@ async function confirm(requestId: string, method: 'cash' | 'card', share: 'full'
   const r = await db().rpc('confirm_treatment_plan', { p_id: requestId, p_method: method, p_share: share, p_staff: staffId });
   if (r.error) throw new Error('unavailable');
   if (r.data === 'confirmed') await afterConfirm(requestId);
-  return r.data as 'confirmed' | 'already' | 'closed' | 'not_found' | 'invalid_request';
+  return r.data as 'confirmed' | 'already' | 'closed' | 'not_found' | 'invalid_request' | 'paid' | 'unpaid';
 }
 
 /** Confirms an awaiting plan once verified card money covers the deposit. Idempotent. */
@@ -189,6 +194,8 @@ async function release(requestId: string, reason: 'payment_hold_expired' | 'paym
   const changeId = randomUUID();
   const r = await db().rpc('release_treatment_hold', { p_id: requestId, p_change: changeId, p_reason: reason });
   if (r.error) throw new Error('unavailable');
+  // Verified card money arrived in the meantime: confirm instead of releasing.
+  if (r.data === 'paid') await reconcilePlan(requestId).catch(() => null);
   if (r.data !== 'released') return r.data as string;
   const request = before.data as Req | null;
   // An event exists only when the time was moved after an earlier confirmation; the regular sync removes it.
@@ -261,7 +268,12 @@ export async function parentAct(requestId: string, token: unknown, a: ParentActi
   let checkout: Awaited<ReturnType<typeof linkCheckout>> = null, link: { id: string; generation: number } | null = null, error: string | null = null;
   if (a.action === 'cash') {
     if (!open || s.paid.review || s.paid.inflight || s.paid.paid > 0) error = 'closed';
-    else if (!['confirmed', 'already'].includes(await confirm(requestId, 'cash', null, null))) error = 'closed';
+    else {
+      const state = await confirm(requestId, 'cash', null, null);
+      // A card payment was verified at the same moment: the appointment is confirmed by card.
+      if (state === 'paid') await reconcilePlan(requestId).catch(() => null);
+      if (!['confirmed', 'already'].includes(state)) error = 'closed';
+    }
   } else if (a.action === 'decline') {
     if (!open || s.paid.review || s.paid.inflight || s.paid.paid > 0) error = 'closed';
     else if (await release(requestId, 'payment_declined') !== 'released') error = 'closed';
@@ -289,8 +301,9 @@ async function startCard(requestId: string, want: 'full' | 'deposit' | 'balance'
   } else if (plan.status === 'confirmed') {
     // The first payment may have settled a moment ago (same click repeated).
     if (want !== 'balance') return { state: 'settled' as const };
-    // The balance is paid only after the therapist finished the session (the page offers it only then).
-    if (plan.method !== 'card' || !request.completed_at) return { state: 'closed' as const };
+    // The balance is paid only after the therapist finished the session (the page offers it only then),
+    // and never once the institute recorded that it was received in cash.
+    if (plan.method !== 'card' || !request.completed_at || plan.cash_received_at) return { state: 'closed' as const };
     amount = plan.price_agorot - paid.paid;
   } else return { state: 'closed' as const };
   if (amount < 100) return { state: 'closed' as const };
@@ -301,23 +314,17 @@ async function startCard(requestId: string, want: 'full' | 'deposit' | 'balance'
     .or(`checkout_started_at.is.null,checkout_started_at.lt.${new Date(now.getTime() - 15_000).toISOString()}`).select('request_id').maybeSingle();
   if (claim.error) throw new Error('unavailable');
   if (!claim.data) return { state: 'pending' as const };
-  // Earlier unpaid attempts are closed; a late capture on one of them goes to staff review, never to a second charge that counts.
-  const earlier = await db().from('treatment_plan_links').select('link_id').eq('request_id', requestId);
-  if (earlier.error) throw new Error('unavailable');
-  if (earlier.data?.length) {
-    const closed = await db().from('payment_links').update({ revoked_at: now.toISOString() }).in('id', earlier.data.map(e => e.link_id as string))
-      .is('paid_at', null).is('review_reason', null).is('revoked_at', null);
-    if (closed.error) throw new Error('unavailable');
-  }
   const created = await db().from('payment_links').insert({ category: 'therapy', name: request.contact_name, child_name: request.patient_name,
     phone: request.phone, language: ['ar', 'en'].includes(request.language) ? request.language : 'he', amount_agorot: amount,
     token_hash: hashLinkToken(newLinkToken()), idempotency_key: randomUUID(), expires_at: new Date(now.getTime() + ATTEMPT_MS).toISOString() }).select('*').single();
   if (created.error || !created.data) throw new Error('unavailable');
   const link = created.data as Link;
-  const bound = await db().from('treatment_plan_links').insert({ link_id: link.id, request_id: requestId, kind: want });
+  // One atomic step: re-checks that the plan still expects this payment, closes earlier attempts without a result
+  // (a late capture on one of them goes to staff review, never to a second charge that counts) and ties the new one.
+  // If the plan changed meanwhile (cash chosen or recorded, cancelled, released), the new checkout is closed unused.
+  const bound = await db().rpc('bind_treatment_plan_link', { p_id: requestId, p_link: link.id, p_kind: want, p_version: plan.token_version });
   if (bound.error) throw new Error('unavailable');
-  if (plan.status === 'awaiting') await db().from('treatment_payment_plans').update({ method: 'card', share: want, chosen_at: now.toISOString() })
-    .eq('request_id', requestId).eq('status', 'awaiting');
+  if (bound.data !== 'bound') return { state: 'closed' as const };
   const checkout = await linkCheckout(link, baseUrl);
   if (!checkout) return { state: 'closed' as const };
   return { state: 'checkout' as const, checkout, link: { id: link.id, generation: link.generation } };
@@ -327,7 +334,9 @@ async function startCard(requestId: string, want: 'full' | 'deposit' | 'balance'
 export async function staffConfirm(requestId: string, therapistId: string, staffId: string) {
   const s = await loadPlan(requestId);
   if (!s || s.request.therapist_id !== therapistId) return 'not_found';
-  const state = await confirm(requestId, 'cash', null, staffId);
+  let state = await confirm(requestId, 'cash', null, staffId);
+  // Verified card money exists: the appointment is confirmed by card, not as "agreed with the staff".
+  if (state === 'paid') { const card = await reconcilePlan(requestId); state = card === 'confirmed' || card === 'already' ? 'already' : 'closed'; }
   if (state === 'confirmed') await db().from('audit_log').insert({ actor_id: staffId, actor_type: 'user', action: 'treatment_plan_staff_confirm',
     entity_type: 'treatment_request', entity_id: requestId, metadata: { price_agorot: s.plan.price_agorot } }).then(() => null, () => null);
   return state;
@@ -341,7 +350,7 @@ export async function adminPlans(limit = 150) {
   if (!ids.length) return [];
   const [rows, paid, rooms] = await Promise.all([
     db().from('treatment_requests').select('id,patient_name,contact_name,phone,therapist,therapist_id,status,scheduled_at,duration_minutes,room,completed_at').in('id', ids),
-    paidState(ids), db().from('institute_rooms').select('key,label_he'),
+    paidState((plans.data ?? []) as PlanRow[]), db().from('institute_rooms').select('key,label_he'),
   ]);
   if (rows.error) throw new Error('unavailable');
   const rowOf = new Map((rows.data ?? []).map(r => [r.id as string, r]));
@@ -352,8 +361,11 @@ export async function adminPlans(limit = 150) {
     const money = paid[p.request_id] ?? NONE, summary = summarize(p, money.paid, r.scheduled_at as string | null, money.review);
     // Money that needs a person: a capture under review, a payment on an appointment that is no longer
     // active (refund decision), or a finished session whose balance is still open.
+    // Also: card money of an earlier, cancelled cycle of the same request, and card money on top of cash.
+    const extra = p.status === 'confirmed' && money.paid > 0 && (p.method === 'cash' || (!!p.cash_received_at && money.paid >= p.price_agorot));
     const attention = money.review ? 'review' as const : summary.paid > 0 && ['released', 'void'].includes(p.status) ? 'refund' as const
-      : p.status === 'confirmed' && r.completed_at && summary.balance > 0 ? 'balance' as const : null;
+      : extra ? 'extra' as const : p.status === 'confirmed' && r.completed_at && summary.balance > 0 ? 'balance' as const
+        : money.prior ? 'prior' as const : null;
     return [{ id: p.request_id, patient: r.patient_name as string, contact: r.contact_name as string, phone: r.phone as string, therapist: (r.therapist as string | null) ?? '',
       therapist_id: r.therapist_id as string | null, request_status: r.status as string, scheduled_at: r.scheduled_at as string | null, completed_at: r.completed_at as string | null,
       room: r.room ? roomOf.get(r.room as string) ?? null : null, updated_at: (raw as { updated_at: string }).updated_at, summary, attention }];
@@ -361,10 +373,10 @@ export async function adminPlans(limit = 150) {
 }
 /** Admin: the open amount of a finished session was received at the institute (cash). */
 export async function adminCashReceived(requestId: string, staffId: string) {
-  const done = await db().from('treatment_payment_plans').update({ cash_received_at: new Date().toISOString(), updated_at: new Date().toISOString() })
-    .eq('request_id', requestId).eq('status', 'confirmed').not('completed_at', 'is', null).is('cash_received_at', null).select('request_id').maybeSingle();
+  // Atomic: only a finished session with an open amount; open card checkouts for the balance are closed with it.
+  const done = await db().rpc('mark_treatment_cash_received', { p_id: requestId });
   if (done.error) throw new Error('unavailable');
-  if (!done.data) return 'invalid_state';
+  if (done.data !== 'saved') return 'invalid_state';
   await db().from('audit_log').insert({ actor_id: staffId, actor_type: 'user', action: 'treatment_plan_cash_received',
     entity_type: 'treatment_request', entity_id: requestId, metadata: {} }).then(() => null, () => null);
   await noteCompletion(requestId).catch(() => null);
@@ -405,12 +417,12 @@ export async function occupancy(therapistId: string) {
 export async function diaryExtras(ids: string[]) {
   const out: Record<string, { room: string | null; completed_at: string | null; followup_of: string | null; payment: PlanSummary | null; payment_message: string | null }> = {};
   if (!ids.length) return out;
-  const [rows, plans, paid] = await Promise.all([
+  const [rows, plans] = await Promise.all([
     db().from('treatment_requests').select('id,room,completed_at,followup_of,scheduled_at').in('id', ids),
     db().from('treatment_payment_plans').select('*').in('request_id', ids),
-    paidState(ids),
   ]);
   if (rows.error || plans.error) throw new Error('unavailable');
+  const paid = await paidState((plans.data ?? []) as PlanRow[]);
   const planOf = new Map((plans.data ?? []).map(p => [p.request_id as string, p as PlanRow]));
   // Delivery state of the payment message of plans that still wait for the parent.
   const keyOf = (p: PlanRow) => `therapy-pay-step:${p.request_id}:${p.token_version}`;

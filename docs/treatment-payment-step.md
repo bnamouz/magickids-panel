@@ -32,7 +32,10 @@ Requires `BOOKING_HASH_SECRET` (personal links) and the migration `2026120215000
 - **Price**: the catalogue price is binding. The therapist types a price (whole shekels, ₪1–5,000) only when the catalogue has none.
 - **Deposit**: 20% rounded to a whole shekel.
 - **Card attempts**: a `payment_links` row (category `therapy`, source `parent`) valid for 30 minutes, tied to the plan through `treatment_plan_links` (`full` / `deposit` / `balance`). Earlier unpaid attempts are revoked. A capture that arrives after its attempt was revoked or expired goes to staff review and never confirms an appointment by itself.
-- **Balance by card** is possible only after the session was marked finished.
+- **Balance by card** is possible only after the session was marked finished, and never once cash was recorded for it.
+- **One decision closes the others**: choosing cash, a staff confirmation, a decline, a cancellation or "received in cash" closes every hosted checkout that has no result yet, in the same database transaction. A capture that still arrives on a closed checkout is not counted and goes to staff review.
+- **Verified money wins**: the database refuses to release a hold, or to confirm it as cash, once a verified card payment exists for the current cycle; the appointment is confirmed by card instead. It also refuses a card confirmation without verified money.
+- **Cycles**: every card attempt carries the plan version it was opened for. When an appointment is cancelled and the therapist later sets a new time for the same request, the new plan starts at zero. Money of the earlier cycle is listed on the admin page for a refund or credit decision and never confirms the new appointment.
 - **Staff-made appointments** from the admin page are confirmed at once, without a payment step.
 - **Manual confirmation** of a waiting appointment: staff only, from the therapist's diary ("payment agreed with the staff").
 - **Rooms**: six rows in `institute_rooms` (doctor, treatment, psychologist, workshop area, classroom and music, art therapy). A database guard refuses two scheduled sessions in the same room at overlapping times. Occupancy covers treatment sessions only; the doctor's appointments are not included.
@@ -40,7 +43,7 @@ Requires `BOOKING_HASH_SECRET` (personal links) and the migration `2026120215000
 
 ## Where staff see it
 
-`/admin/treatment-payments` (admin only): waiting choices, cases that need handling (open balance, paid but inactive, late capture) and history. "Received in cash" for a finished session is recorded there.
+`/admin/treatment-payments` (admin only): waiting choices, cases that need handling (open balance, paid but inactive, payment of an earlier cancelled time, card payment on top of cash, late capture) and history. Refund cases stay listed; there is no "handled" mark yet. "Received in cash" for a finished session is recorded there.
 
 ## Messages
 

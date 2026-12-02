@@ -13,6 +13,8 @@ const when = (s: string | null) => s ? new Intl.DateTimeFormat('he-IL-u-nu-latn'
 const ATTENTION: Record<NonNullable<Row['attention']>, string> = {
   review: 'תשלום בכרטיס אשראי ממתין לבדיקה בדף קישורי התשלום',
   refund: 'שולם בכרטיס אשראי, אך התור אינו פעיל. נדרשת החלטה על החזר',
+  prior: 'התקבל תשלום בכרטיס אשראי למועד קודם שבוטל. נדרשת החלטה על החזר או קיזוז',
+  extra: 'התקבל תשלום בכרטיס אשראי בנוסף למזומן. נדרשת החלטה על החזר',
   balance: 'היתרה טרם שולמה',
 };
 function state(r: Row) {
