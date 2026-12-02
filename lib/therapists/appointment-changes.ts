@@ -15,6 +15,7 @@ export const PARENT_CANCELLED_HISTORY = 'בוטל על ידי ההורה דרך 
 import { publicBookingSlots } from './parent-booking';
 import { changeReasonLabel, removalReasonLabel, type ChangeKind, type TreatmentChange } from './change-reasons';
 import { ChangeError, buildChangeMessage, validateChange, validateRemoval } from './change-message';
+import { HOLD_REASON_LABELS } from './payment-step-core';
 
 export { ChangeError, buildChangeMessage, validateChange, validateRemoval, validateNote, formatChangeDate, formatChangeTime, reasonPhrase } from './change-message';
 
@@ -40,7 +41,7 @@ const iso = (s: unknown) => {
   return new Date(s).toISOString();
 };
 function rpcResult(r: { data: unknown; error: { message?: string } | null }, ok: string) {
-  if (r.error) throw new ChangeError(String(r.error.message ?? '').includes('slot_taken') ? 'slot_taken' : 'unavailable', 409);
+  if (r.error) throw new ChangeError(String(r.error.message ?? '').includes('room_taken') ? 'room_taken' : String(r.error.message ?? '').includes('slot_taken') ? 'slot_taken' : 'unavailable', 409);
   if (r.data === ok) return;
   if (r.data === 'not_found' || r.data === 'not_assigned') throw new ChangeError('not_assigned', 403);
   if (r.data === 'slot_taken' || r.data === 'invalid_state' || r.data === 'busy') throw new ChangeError(r.data, 409);
@@ -145,11 +146,13 @@ export async function listTreatmentChanges(requestIds: string[]): Promise<Record
   const r = await getSupabaseAdmin().from('treatment_request_changes').select('id,request_id,kind,reason,previous_at,new_at,note,whatsapp,actor,created_at')
     .in('request_id', ids).order('created_at', { ascending: false }).limit(Math.min(ids.length * 20, 2000));
   if (r.error) return out;
-  for (const c of (r.data ?? []) as { id: string; request_id: string; kind: ChangeKind; reason: string; previous_at: string | null; new_at: string | null; note: string | null; whatsapp: string | null; actor: 'therapist' | 'staff' | 'parent'; created_at: string }[]) {
+  for (const c of (r.data ?? []) as { id: string; request_id: string; kind: ChangeKind; reason: string; previous_at: string | null; new_at: string | null; note: string | null; whatsapp: string | null; actor: 'therapist' | 'staff' | 'parent' | 'system'; created_at: string }[]) {
     const list = out[c.request_id];
     if (!list || list.length >= 5) continue;
-    list.push({ id: c.id, kind: c.kind, reason: c.reason, reason_label: c.actor === 'parent' ? PARENT_CANCELLED_HISTORY : c.kind === 'removed' ? removalReasonLabel(c.reason) : changeReasonLabel(c.reason),
-      previous_at: c.previous_at, new_at: c.new_at, note: c.note, whatsapp: c.whatsapp, by: c.actor, created_at: c.created_at });
+    list.push({ id: c.id, kind: c.kind, reason: c.reason, reason_label: HOLD_REASON_LABELS[c.reason] ?? (c.actor === 'parent' ? PARENT_CANCELLED_HISTORY : c.kind === 'removed' ? removalReasonLabel(c.reason) : changeReasonLabel(c.reason)),
+      previous_at: c.previous_at, new_at: c.new_at, note: c.note, whatsapp: c.whatsapp,
+      // Hold releases (deadline passed / parent declined the time) show their own label, not "cancelled by the parent".
+      by: HOLD_REASON_LABELS[c.reason] || c.actor === 'system' ? 'therapist' : c.actor, created_at: c.created_at });
   }
   return out;
 }

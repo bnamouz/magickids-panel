@@ -8,7 +8,7 @@ const require=createRequire(import.meta.url);
 // Pure helpers added with the parent cancellation links; resolved for every compiled module.
 const SHARED_MODS={};
 function sharedMod(n){
- const files={'@/lib/booking/cancel-copy':'lib/booking/cancel-copy.ts','./cancel-copy':'lib/booking/cancel-copy.ts','@/lib/booking/cancel-tokens':'lib/booking/cancel-tokens.ts','@/lib/http/read-body':'lib/http/read-body.ts'};
+ const files={'@/lib/booking/cancel-copy':'lib/booking/cancel-copy.ts','./cancel-copy':'lib/booking/cancel-copy.ts','./payment-step-core':'lib/therapists/payment-step-core.ts','@/lib/booking/cancel-tokens':'lib/booking/cancel-tokens.ts','@/lib/http/read-body':'lib/http/read-body.ts'};
  const f=files[n];if(!f)return undefined;
  return SHARED_MODS[f]??=compile(f);
 }
@@ -97,7 +97,7 @@ try{
  const referralData=await service.therapistBookingData(tid);
  assert.ok(referralData.referrals.some(r=>r.id===legacy&&r.status==='pending'));pass('general referrals appear in Rana queue without copying records');
  let syncFails=true,referralSyncCalls=0;
- const referralService=compile('lib/therapists/referral-booking.ts',{'@/lib/supabase':{getSupabaseAdmin:()=>db},'./parent-booking':service,'./calendar':{syncTreatment:async id=>{
+ const referralService=compile('lib/therapists/referral-booking.ts',{'@/lib/supabase':{getSupabaseAdmin:()=>db},'./parent-booking':service,'./payment-step':{openPlan:async()=>{throw new Error('payment step must stay off without a price');}},'./calendar':{syncTreatment:async id=>{
   referralSyncCalls++;const row=(await pg.query('select duration_minutes,calendar_id from treatment_requests where id=$1',[id])).rows[0];
   assert.equal(row.duration_minutes,45);assert.equal(row.calendar_id,slots.RANA_CALENDAR_ID);
   await pg.query('update treatment_requests set calendar_sync=$1 where id=$2',[syncFails?'failed':'synced',id]);return syncFails?'failed':'synced';
@@ -125,7 +125,9 @@ try{
  assert.equal((await publicRoute.POST(req({...make(),action:'request',consent:true,website:''}),ctx)).status,200);
  assert.equal((await publicRoute.POST(req({...make(),action:'request',consent:false,website:''}),ctx)).status,400);
  assert.equal((await publicRoute.POST(req({},'https://evil.example'),ctx)).status,403);pass('public endpoint validates fields, consent and same-origin');
- const staffRoute=compile('app/api/therapist/[slug]/route.ts',{'@/lib/admin/auth':{getCurrentStaff:async()=>null},'@/lib/therapists/server':{authenticateTherapist:async()=>null},'@/lib/therapists/parent-booking':service,'@/lib/therapists/referral-booking':referralService,'@/lib/therapists/workflow':{closeTreatment:async()=>null},'@/lib/therapists/appointment-changes':{ChangeError:class extends Error{},listTreatmentChanges:async()=>({})},'@/lib/supabase':{getSupabaseAdmin:()=>db},'@/lib/therapists/therapist-time':timeService});
+ const staffRoute=compile('app/api/therapist/[slug]/route.ts',{'@/lib/admin/auth':{getCurrentStaff:async()=>null},'@/lib/therapists/server':{authenticateTherapist:async()=>null},'@/lib/therapists/parent-booking':service,'@/lib/therapists/referral-booking':referralService,'@/lib/therapists/workflow':{closeTreatment:async()=>null},'@/lib/therapists/appointment-changes':{ChangeError:class extends Error{},listTreatmentChanges:async()=>({})},'@/lib/supabase':{getSupabaseAdmin:()=>db},'@/lib/therapists/therapist-time':timeService,'@/lib/therapists/payment-step-core':compile('lib/therapists/payment-step-core.ts'),
+  '@/lib/therapists/payment-step':{activeRooms:async()=>[],occupancy:async()=>[],diaryExtras:async()=>({}),expireHolds:async()=>0,cardAvailable:()=>false,
+   notifyPaymentStep:async()=>{throw new Error('payment step is off in this test');},completeSession:async()=>{throw new Error('payment step is off in this test');},staffConfirm:async()=>{throw new Error('payment step is off in this test');},createFollowup:async()=>{throw new Error('payment step is off in this test');},discardFollowup:async()=>{throw new Error('payment step is off in this test');}}});
  assert.equal((await staffRoute.POST(req({action:'read'}),ctx)).status,403);pass('staff API rejects unauthenticated requests');
  assert.equal((await publicRoute.GET(req({}),{params:{slug:'nobody'}})).status,404);pass('unknown slug is not served');
  await pg.query("update therapist_booking_profiles set booking_mode='therapist_time' where therapist_id=$1",[tid]);

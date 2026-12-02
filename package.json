@@ -26,6 +26,7 @@
     "test:maccabi": "node --test scripts/test-maccabi-commitments.mjs scripts/test-maccabi-mail.mjs scripts/test-maccabi-imaging.mjs scripts/test-maccabi-drugs.mjs",
     "test:upay": "node --test scripts/test-upay.mjs scripts/test-upay-stage3.mjs",
     "test:parent-cancel": "node --test scripts/test-parent-cancel.mjs",
+    "test:treatment-payment": "node --test scripts/test-treatment-payment.mjs",
     "test:store": "node --test scripts/test-store.mjs"
   },
   "dependencies": {

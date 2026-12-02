@@ -12,7 +12,7 @@ const require=createRequire(import.meta.url);
 // Pure helpers added with the parent cancellation links; resolved for every compiled module.
 const SHARED_MODS={};
 function sharedMod(n){
- const files={'@/lib/booking/cancel-copy':'lib/booking/cancel-copy.ts','./cancel-copy':'lib/booking/cancel-copy.ts','@/lib/booking/cancel-tokens':'lib/booking/cancel-tokens.ts','@/lib/http/read-body':'lib/http/read-body.ts'};
+ const files={'@/lib/booking/cancel-copy':'lib/booking/cancel-copy.ts','./cancel-copy':'lib/booking/cancel-copy.ts','./payment-step-core':'lib/therapists/payment-step-core.ts','@/lib/booking/cancel-tokens':'lib/booking/cancel-tokens.ts','@/lib/http/read-body':'lib/http/read-body.ts'};
  const f=files[n];if(!f)return undefined;
  return SHARED_MODS[f]??=compile(f);
 }

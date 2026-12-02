@@ -16,6 +16,7 @@ export const NAV_FOLDERS: NavFolder[] = [
     ['/admin/sessions', 'תיקי מטופלים'],
     ['/admin/adhd-payments', 'אימות תשלומים לקשב'],
     ['/admin/payment-links', 'קישורי תשלום'],
+    ['/admin/treatment-payments', 'תשלומי טיפולים'],
     ['/admin/prescriptions', 'חידוש מרשמים'],
   ] },
   { id: 'communication', title: 'תקשורת', items: [

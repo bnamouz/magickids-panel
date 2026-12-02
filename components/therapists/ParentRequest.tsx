@@ -9,7 +9,7 @@ import ParentCancelControl from './ParentCancelControl';
 type Price={key:string;label:string;price:number|null;duration:number|null;note?:string};
 type Props={slug:string;name:string;treatment:string;pricing:Price[];duration:number|null;contactPhone?:string|null};
 const fmtPhone=(p:string)=>p.replace(/^\+972(\d{2})(\d{3})(\d{4})$/,'0$1-$2-$3');
-const statusText:Record<string,string>={awaiting_time:'הבקשה התקבלה · ממתינה לקביעת מועד',syncing:'המועד נקבע · הרישום ביומן מושלם',confirmed:'המועד נקבע ונרשם ביומן',closed:'הבקשה נסגרה'};
+const statusText:Record<string,string>={awaiting_time:'הבקשה התקבלה · ממתינה לקביעת מועד',syncing:'המועד נקבע · הרישום ביומן מושלם',awaiting_payment:'המועד שמור · ממתין לבחירת אמצעי תשלום',confirmed:'המועד נקבע ונרשם ביומן',closed:'הבקשה נסגרה'};
 /** Parent page for therapists who set the appointment time themselves.
  *  No slot picker: the parent leaves details and preferences, the therapist
  *  chooses the time in her portal, and the parent is notified by WhatsApp. */
@@ -46,13 +46,14 @@ export default function ParentRequest({slug,name,treatment,pricing,duration,cont
   <section className="rb-intro"><p className="rb-eyebrow">{name} · {treatment}</p><h1>{result?'הבקשה שלכם לטיפול':`בקשת טיפול אצל ${first}`}</h1><p>משאירים פרטים והעדפות, ו{first} קובעת את מועד המפגש בעצמה. לאחר קביעת המועד תקבלו הודעת WhatsApp עם התאריך, השעה והכתובת.</p></section>
   {message&&<p role="alert" className="rb-notice">{message}</p>}
   {loading?<div className="rb-card" role="status">טוען…</div>:result?<section className="rb-card rb-receipt">
-   <span className={'rb-badge '+(result.status==='awaiting_time'?'pending':result.status)}>{result.status==='cancelled'?cancelText.statusCancelled:result.status==='cancelling'?cancelText.busy:statusText[result.status]||result.status}</span>
+   <span className={'rb-badge '+(['awaiting_time','awaiting_payment'].includes(result.status)?'pending':result.status)}>{result.status==='cancelled'?cancelText.statusCancelled:result.status==='cancelling'?cancelText.busy:statusText[result.status]||result.status}</span>
    {result.service&&<p className="rb-service">{result.service}</p>}
    {result.status!=='cancelled'&&(result.starts_at?<><h2>{bookingDate(result.starts_at)} · <bdi>{bookingTime(result.starts_at)}–{bookingTime(result.ends_at)}</bdi></h2><p>משך המפגש: {result.duration} דקות · לפי שעון ישראל</p></>:<h2>המועד טרם נקבע</h2>)}
    {priceBox}
    {contactNumber&&<div className="rb-selection rb-contact"><p className="rb-eyebrow">יצירת קשר ישירה עם {first}</p><bdi className="rb-contact-number">{fmtPhone(contactNumber)}</bdi><div className="rb-actions"><a className="rb-button" href={`tel:${contactNumber}`}>חיוג</a><a className="rb-button" href={`https://wa.me/${contactNumber.replace('+','')}?text=${encodeURIComponent(`שלום ${first}, פתחתי בקשה דרך אתר ילדי הקסם ואשמח לתאם.`)}`} target="_blank" rel="noopener noreferrer">WhatsApp</a></div><span>אפשר לפנות אליה ישירות לתיאום; הבקשה כבר נמצאת אצלה.</span></div>}
    {result.status==='awaiting_time'&&<p>הבקשה הועברה ל{first}. היא תקבע את התאריך והשעה ביומן{contactNumber?' (אפשר גם לתאם איתה ישירות בטלפון)':' לפי ההעדפות שציינתם'}, ותקבלו הודעת WhatsApp למספר שמסרתם. אין להגיע לפני שנמסר לכם מועד.</p>}
    {result.status==='syncing'&&<p>{first} קבעה מועד; רישום האירוע ביומן מושלם כעת.</p>}
+   {result.status==='awaiting_payment'&&<><p>{first} שמרה עבורכם את המועד. כדי לאשר את התור יש לבחור אמצעי תשלום בקישור האישי שנשלח אליכם ב-WhatsApp. מועד שלא יאושר בזמן ישוחרר.</p>{result.payment_url&&<a className="rb-button rb-primary" href={result.payment_url}>בחירת אמצעי תשלום ואישור התור</a>}</>}
    {result.status==='confirmed'&&<p>{(result.can_cancel===true?cancelText.confirmedRequest:cancelText.confirmedRequestShort+' '+cancelText.changeContact).replace('{first}',first)}</p>}
    {['cancelled','cancelling'].includes(result.status)&&<p ref={cancelFeedback} role="status" tabIndex={-1}>{result.status==='cancelling'?(result.can_cancel===true?cancelText.confirmPending:cancelText.changeContact):result.already?cancelText.already:result.cancelled_by==='parent'?cancelText.cancelled:cancelText.statusCancelled}</p>}
    {result.status==='closed'&&<p>הבקשה נסגרה ואין מועד פעיל. אפשר לשלוח בקשה חדשה או לפנות למכון.</p>}
