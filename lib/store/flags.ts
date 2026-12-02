@@ -5,7 +5,7 @@ import { storeBusinessReady } from './business';
 const secret = () => { const s = process.env.BOOKING_HASH_SECRET ?? ''; return s.length >= 32 ? s : null; };
 export const storeSecret = secret;
 /** Public store pages and checkout. Off → public pages notFound(), public API 404. Admin pages work regardless.
- *  Hard guard: stays off while any business/pickup detail in lib/store/business.ts is still TODO-OWNER
+ *  Hard guard: stays off while any business/delivery detail in lib/store/business.ts is still TODO-OWNER
  *  (identity disclosure s.14ג, receipt, and owner-approved terms), even if UPAY_STORE_ENABLED=1. */
 export const storeEnabled = () => process.env.UPAY_STORE_ENABLED === '1' && !!upayConfig() && !!secret() && storeBusinessReady();
 /** Post-purchase service (order page, terms, cancellation): stays available after UPAY_STORE_ENABLED is switched

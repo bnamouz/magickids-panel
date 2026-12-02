@@ -2,7 +2,7 @@ import { getSupabaseAdmin } from '@/lib/supabase';
 import { verifyPayment } from '@/lib/payments/upay-service';
 import type { ProductRow } from './catalog';
 import { imageUrl, IMAGE_PATH_RE } from './images';
-import { orderById, orderItems, orderPayment, viewPayment, viewStatus, type OrderRow } from './orders';
+import { orderAddress, orderById, orderItems, orderPayment, viewPayment, viewStatus, type OrderRow } from './orders';
 import { openIdNumber } from './pii';
 import { auditPaidStore, settleStore } from './settle';
 
@@ -39,13 +39,13 @@ export async function saveProduct(actor: string, input: ProductInput, id?: strin
   return { product: adminProduct(data as ProductRow) };
 }
 
-const LIST = 'id,number,status,total_agorot,name,phone,created_at,paid_at,review_reason,expires_at,upay_payment_id';
+const LIST = 'id,number,status,total_agorot,shipping_agorot,ship_city,name,phone,created_at,paid_at,review_reason,expires_at,upay_payment_id';
 export async function listAdminOrders(f: { status?: string; q?: string }) {
   let q = db().from('store_orders').select(LIST).order('created_at', { ascending: false }).limit(200);
   // 'expired' is virtual: an awaiting_payment order past expires_at (see viewStatus).
   if (f.status === 'expired') q = q.eq('status', 'awaiting_payment').lt('expires_at', new Date().toISOString());
   else if (f.status === 'awaiting_payment') q = q.eq('status', 'awaiting_payment').gte('expires_at', new Date().toISOString());
-  else if (f.status && ['paid', 'review', 'cancelled', 'ready', 'collected'].includes(f.status)) q = q.eq('status', f.status);
+  else if (f.status && ['paid', 'review', 'cancelled', 'shipped', 'delivered'].includes(f.status)) q = q.eq('status', f.status);
   const term = (f.q ?? '').trim();
   if (/^MKS-\d{6}$/i.test(term)) q = q.eq('number', term.toUpperCase());
   else if (/^\d{4,10}$/.test(term.replace(/\D/g, '')) && term.replace(/\D/g, '').length >= 4) q = q.like('phone', `%${term.replace(/\D/g, '').replace(/^0/, '')}%`);
@@ -63,7 +63,7 @@ export async function listAdminOrders(f: { status?: string; q?: string }) {
   const pay = new Map(((payRows.data ?? []) as { id: string; status: 'created' | 'paid' | 'failed' | 'mismatch' }[]).map(p => [p.id, p]));
   return rows.map(o => {
     const p = o.upay_payment_id ? pay.get(o.upay_payment_id) ?? null : null;
-    return { id: o.id, number: o.number, status: viewStatus(o, p), payment: viewPayment(o, p), total_agorot: o.total_agorot, name: o.name, phone: o.phone,
+    return { id: o.id, number: o.number, status: viewStatus(o, p), payment: viewPayment(o, p), total_agorot: o.total_agorot, shipping_agorot: o.shipping_agorot, city: o.ship_city, name: o.name, phone: o.phone,
       created_at: o.created_at, paid_at: o.paid_at, review_reason: o.review_reason, open_cancel_requests: open.get(o.id) ?? 0 };
   });
 }
@@ -74,9 +74,10 @@ export async function adminOrderDetail(id: string) {
     db().from('store_cancel_requests').select('*').eq('matched_order_id', id).order('created_at', { ascending: false })]);
   if (reqs.error) throw Error('db_read');
   return {
-    order: { id: o.id, number: o.number, status: viewStatus(o, pay), payment: viewPayment(o, pay), total_agorot: o.total_agorot, name: o.name,
+    order: { id: o.id, number: o.number, status: viewStatus(o, pay), payment: viewPayment(o, pay),
+      items_agorot: o.total_agorot - o.shipping_agorot, shipping_agorot: o.shipping_agorot, total_agorot: o.total_agorot, address: orderAddress(o), name: o.name,
       phone: o.phone, email: o.email, note: o.note, language: o.language, created_at: o.created_at, paid_at: o.paid_at,
-      review_reason: o.review_reason, extra_cashiers: o.extra_cashiers, ready_at: o.ready_at, collected_at: o.collected_at,
+      review_reason: o.review_reason, extra_cashiers: o.extra_cashiers, shipped_at: o.shipped_at, delivered_at: o.delivered_at,
       cancelled_at: o.cancelled_at, redacted_at: o.redacted_at, reference: pay?.reference ?? null, cashier_id: pay?.upay_cashierid ?? null,
       items: items.map(i => ({ product_id: i.product_id, name: i.name_he, qty: i.qty, unit_agorot: i.unit_agorot, line_agorot: i.line_agorot,
         brand: i.brand, model: i.model, manufacturer: i.manufacturer, country_of_origin: i.country_of_origin, warranty: i.warranty_he,
@@ -104,7 +105,7 @@ export async function adminRecheck(id: string, actor: string) {
   }
   return adminOrderDetail(id);
 }
-export async function adminSetStatus(id: string, actor: string, status: 'ready' | 'collected' | 'cancelled') {
+export async function adminSetStatus(id: string, actor: string, status: 'shipped' | 'delivered' | 'cancelled') {
   const { data, error } = await db().rpc('store_set_status', { p_id: id, p_actor: actor, p_status: status });
   if (error) throw Error('db_write');
   return data as 'ok' | 'not_found' | 'bad_transition';

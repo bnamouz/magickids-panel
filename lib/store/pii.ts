@@ -31,3 +31,7 @@ export function openIdNumber(sealed: string | null) {
     return Buffer.concat([d.update(Buffer.from(m[2], 'base64url')), d.final()]).toString('utf8');
   } catch { return null; }
 }
+/** Order columns that are personal data. All of them are cleared together by store_redact_orders (abandoned orders
+ *  after 30 days, see supabase/migrations/20261203090000_mks_store_delivery.sql); the delivery address is shown only to
+ *  the order owner (token/session) and admins. scripts/test-store.mjs checks the SQL clears every one of them. */
+export const ORDER_PII_COLUMNS = ['name', 'phone', 'email', 'note', 'ship_city', 'ship_street', 'ship_unit', 'ship_zip'] as const;

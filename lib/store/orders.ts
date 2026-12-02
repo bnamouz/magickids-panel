@@ -2,13 +2,14 @@ import { getSupabaseAdmin } from '@/lib/supabase';
 import type { UpayPaymentRow } from '@/lib/payments/upay-service';
 import { STORE_BUSINESS, STORE_CANCEL_URL, STORE_TERMS_URL } from './business';
 import { hashOrderToken, ORDER_TOKEN_RE } from './session';
-import { PICKUP, type OrderPayment, type OrderStatus, type OrderView } from './shared';
+import { type DeliveryAddress, type OrderPayment, type OrderStatus, type OrderView } from './shared';
 
 export type OrderRow = {
   id: string; number: string; status: Exclude<OrderStatus, 'expired'>; name: string | null; phone: string | null; email: string | null;
-  note: string | null; language: 'he' | 'ar' | 'en'; total_agorot: number; upay_payment_id: string | null; paid_at: string | null;
-  review_reason: string | null; extra_cashiers: string[]; created_at: string; expires_at: string; ready_at: string | null;
-  collected_at: string | null; cancelled_at: string | null; notified_at: string | null; redacted_at: string | null;
+  note: string | null; language: 'he' | 'ar' | 'en'; total_agorot: number; shipping_agorot: number;
+  ship_city: string | null; ship_street: string | null; ship_unit: string | null; ship_zip: string | null; upay_payment_id: string | null; paid_at: string | null;
+  review_reason: string | null; extra_cashiers: string[]; created_at: string; expires_at: string; shipped_at: string | null;
+  delivered_at: string | null; cancelled_at: string | null; notified_at: string | null; redacted_at: string | null;
 };
 export type ItemRow = { product_id: string; name_he: string; qty: number; unit_agorot: number; line_agorot: number;
   brand: string | null; model: string | null; manufacturer: string | null; country_of_origin: string | null; warranty_he: string | null;
@@ -58,7 +59,13 @@ export async function orderByToken(token: string): Promise<OrderRow | null> {
   if (error) throw Error('db_read');
   return data as OrderRow | null;
 }
-/** Customer view: no name, phone, email, note, reference or cashier. */
+/** Delivery address of an order; null once redacted. Personal data: only for the order owner and admins. */
+export function orderAddress(o: Pick<OrderRow, 'ship_city' | 'ship_street' | 'ship_unit' | 'ship_zip'>): DeliveryAddress | null {
+  if (!o.ship_city || !o.ship_street) return null;
+  return { city: o.ship_city, street: o.ship_street, unit: o.ship_unit, zip: o.ship_zip };
+}
+/** Customer view for the order owner (token or order session): no name, phone, email, note, reference or cashier.
+ *  Includes the delivery address the owner entered, for the order details document. */
 export async function publicOrderView(o: OrderRow): Promise<OrderView> {
   const [items, pay] = await Promise.all([orderItems(o.id), orderPayment(o)]);
   return {
@@ -66,7 +73,8 @@ export async function publicOrderView(o: OrderRow): Promise<OrderView> {
     items: items.map(i => ({ name: i.name_he, qty: i.qty, unit_agorot: i.unit_agorot, line_agorot: i.line_agorot, brand: i.brand, model: i.model,
       manufacturer: i.manufacturer, country_of_origin: i.country_of_origin, warranty: i.warranty_he,
       age_months: i.age_months, under3_warning: i.under3_warning, small_parts_warning: i.small_parts_warning })),
-    total_agorot: o.total_agorot, created_at: o.created_at, paid_at: o.paid_at, pickup: PICKUP,
+    items_agorot: o.total_agorot - o.shipping_agorot, shipping_agorot: o.shipping_agorot, total_agorot: o.total_agorot,
+    created_at: o.created_at, paid_at: o.paid_at, address: orderAddress(o),
     business: STORE_BUSINESS, terms_url: STORE_TERMS_URL, cancel_url: STORE_CANCEL_URL,
     can_start_again: canStartAgain(o, pay),
   };
