@@ -38,8 +38,8 @@ export const storeTerms = {
           "- אם אתם אנשים עם מוגבלות, אזרחים ותיקים (מגיל 65) או עולים חדשים (עד 5 שנים מקבלת תעודת עולה), ובמהלך העסקה התקיימה שיחה ביניכם לבין המכון, גם בטלפון או בצ׳אט, אפשר לבטל בתוך 4 חודשים. המכון רשאי לבקש תעודה אחת שמוכיחה זאת.",
           "- דרכי ביטול: בטופס \"ביטול עסקה\" באתר, בטלפון {phone}, בדוא״ל {email}, בדואר רשום לכתובת {address}, או בעל פה במכון.",
           "- בהודעת הביטול מציינים שם מלא ומספר תעודת זהות. רצוי לציין גם את מספר ההזמנה.",
-          "- ביטול בגלל פגם, אי־התאמה לתיאור, אי־אספקה במועד שנקבע או הפרה אחרת מצד העוסק: נחזיר את הסכום ששולם, כולל דמי המשלוח, בתוך 14 ימים מקבלת הודעת הביטול ונבטל את החיוב, בלי דמי ביטול כלשהם. אם קיבלתם את המוצר, מעמידים אותו לרשות המכון במקום שבו נמסר לכם ומודיעים על כך למכון.",
-          "- ביטול מכל סיבה אחרת: נחזיר את הסכום ששולם בתוך 14 ימים מקבלת הודעת הביטול ונבטל את החיוב, בלי לגבות סכום כלשהו מלבד דמי ביטול של עד 5% ממחיר המוצר או 100 ₪, לפי הנמוך. דמי הביטול כוללים הוצאות משלוח ואריזה, ולכן דמי המשלוח אינם מנוכים בנפרד מעבר לסכום זה. אם קיבלתם את המוצר, מחזירים אותו למכון במקום עסקו: {address}.",
+          "- ביטול בגלל פגם, אי־התאמה לתיאור, אי־אספקה במועד שנקבע או הפרה אחרת מצד העוסק: נחזיר את הסכום ששולם, כולל דמי המשלוח, בתוך 14 ימים מקבלת הודעת הביטול ונבטל את החיוב ונמסור לכם עותק מהודעת ביטול החיוב, בלי דמי ביטול כלשהם. אם קיבלתם את המוצר, מעמידים אותו לרשות המכון במקום שבו נמסר לכם ומודיעים על כך למכון.",
+          "- ביטול מכל סיבה אחרת: נחזיר את הסכום ששולם בתוך 14 ימים מקבלת הודעת הביטול ונבטל את החיוב ונמסור לכם עותק מהודעת ביטול החיוב, בלי לגבות סכום כלשהו מלבד דמי ביטול של עד 5% ממחיר המוצר או 100 ₪, לפי הנמוך. לפי החוק, דמי הביטול כוללים גם הוצאות משלוח, אריזה וכל הוצאה אחרת בשל העסקה או בשל ביטולה, ולא ינוכה סכום נוסף. אם קיבלתם את המוצר, מחזירים אותו למכון במקום עסקו: {address}.",
           "- המכון רשאי לתבוע נזק אם ערך המוצר ירד בגלל הרעה משמעותית במצבו.",
           "- זכות הביטול אינה חלה על מוצרים שיוצרו במיוחד בשבילכם, על מוצרים פסידים, ועל מוצרים שאפשר להקליט, לשעתק או לשכפל (למשל משחק מחשב או תקליטור) אם אריזתם המקורית נפתחה.",
           "- לפרטים: [חוק הגנת הצרכן](https://www.nevo.co.il/law_html/law00/70305.htm), [הרשות להגנת הצרכן ולסחר הוגן](https://www.gov.il/he/pages/returns)."
@@ -97,12 +97,12 @@ export const storeTerms = {
       {
         "heading": "5. إلغاء المعاملة",
         "lines": [
-          "- يمكن إلغاء المعاملة من يوم إجراء المعاملة وحتى 14 يومًا من يوم استلام المنتج أو من يوم استلام وثيقة تفاصيل المعاملة، أيّهما أبعد.",
+          "- يمكن إلغاء المعاملة من يوم إجراء المعاملة وحتى 14 يومًا من يوم استلام المنتج أو من يوم استلام وثيقة تفاصيل المعاملة، أيّهما يأتي لاحقًا.",
           "- إذا كنتم من ذوي الإعاقة، أو من كبار السن (من عمر 65)، أو من القادمين الجدد (حتى 5 سنوات من الحصول على شهادة القادم)، وجرت محادثة بينكم وبين المعهد أثناء المعاملة، بما في ذلك عبر الهاتف أو الدردشة، يمكنكم الإلغاء خلال 4 أشهر. يحقّ للمعهد طلب وثيقة واحدة تثبت ذلك.",
           "- طرق الإلغاء: نموذج \"إلغاء المعاملة\" في الموقع، أو الهاتف {phone}، أو البريد الإلكتروني {email}، أو البريد المسجّل إلى العنوان {address}، أو شفهيًا في المعهد.",
           "- في إشعار الإلغاء يُذكر الاسم الكامل ورقم الهوية. يُفضَّل ذكر رقم الطلب أيضًا.",
-          "- الإلغاء بسبب عيب، أو عدم مطابقة للوصف، أو عدم التوريد في الموعد المحدد، أو أي إخلال آخر من جهة المصلحة التجارية: نعيد المبلغ المدفوع، شاملًا رسوم التوصيل، خلال 14 يومًا من استلام إشعار الإلغاء ونلغي الخصم، دون أي رسوم إلغاء. إذا استلمتم المنتج، يُوضَع تحت تصرّف المعهد في المكان الذي سُلِّم لكم فيه، مع إبلاغ المعهد بذلك.",
-          "- الإلغاء لأي سبب آخر: نعيد المبلغ المدفوع خلال 14 يومًا من استلام إشعار الإلغاء ونلغي الخصم، دون تحصيل أي مبلغ باستثناء رسوم إلغاء لا تتجاوز 5% من سعر المنتج أو 100 ₪، أيّهما أقلّ. تشمل رسوم الإلغاء نفقات التوصيل والتغليف، لذلك لا تُخصَم رسوم التوصيل بشكل منفصل فوق هذا الحد. إذا استلمتم المنتج، يُعاد إلى المعهد في مكان عمله: {address}.",
+          "- الإلغاء بسبب عيب، أو عدم مطابقة للوصف، أو عدم التوريد في الموعد المحدد، أو أي إخلال آخر من جهة المصلحة التجارية: نعيد المبلغ المدفوع، شاملًا رسوم التوصيل، خلال 14 يومًا من استلام إشعار الإلغاء ونلغي الخصم ونسلّمكم نسخة من إشعار إلغاء الخصم، دون أي رسوم إلغاء. إذا استلمتم المنتج، تضعونه تحت تصرّف المعهد في المكان الذي سُلِّم لكم فيه وتُبلغون المعهد بذلك.",
+          "- الإلغاء لأي سبب آخر: نعيد المبلغ المدفوع خلال 14 يومًا من استلام إشعار الإلغاء ونلغي الخصم ونسلّمكم نسخة من إشعار إلغاء الخصم، دون تحصيل أي مبلغ باستثناء رسوم إلغاء لا تتجاوز 5% من سعر المنتج أو 100 ₪، أيّهما أقلّ. وفق القانون، تشمل رسوم الإلغاء أيضًا نفقات التوصيل والتغليف وأي نفقة أخرى بسبب المعاملة أو إلغائها، ولا يُخصَم أي مبلغ إضافي. إذا استلمتم المنتج، تُعيدونه إلى المعهد في مكان عمله: {address}.",
           "- يحقّ للمعهد المطالبة بتعويض إذا انخفضت قيمة المنتج بسبب تدهور كبير في حالته.",
           "- لا ينطبق حق الإلغاء على المنتجات المصنوعة خصيصًا لكم، ولا على السلع القابلة للتلف، ولا على المنتجات القابلة للتسجيل أو النسخ (مثل لعبة حاسوب أو قرص مدمج) إذا فُتحت عبوتها الأصلية.",
           "- للمزيد: [قانون حماية المستهلك](https://www.nevo.co.il/law_html/law00/70305.htm) (بالعبرية)، [سلطة حماية المستهلك والتجارة العادلة](https://www.gov.il/he/pages/returns) (بالعبرية)."
@@ -152,7 +152,7 @@ export const storeTerms = {
       {
         "heading": "4. Delivery",
         "lines": [
-          "Orders are delivered only, to the address you enter in the order.",
+          "Orders are sent by delivery only, to the address you enter in the order.",
           "Delivery method: {delivery_method}. Delivery time: {delivery_time}. Delivery area: {delivery_area}.",
           "Delivery fee: {delivery_fee} per order, including VAT. The amount shown before payment and in the transaction details document is the full price, including the delivery fee."
         ]
@@ -164,8 +164,8 @@ export const storeTerms = {
           "- If you are a person with a disability, a senior citizen (65 or older) or a new immigrant (within 5 years of receiving an immigrant certificate), and the purchase included a conversation between you and the institute, including by phone or chat, you can cancel within 4 months. The institute may ask for one document showing this.",
           "- How to cancel: the \"Cancel a purchase\" form on the site, by phone at {phone}, by email at {email}, by registered mail to {address}, or in person at the institute.",
           "- The cancellation notice must include your full name and ID number. Please also include the order number.",
-          "- Cancelling because of a defect, a mismatch with the description, failure to deliver on the agreed date or another breach by the business: we refund the amount paid, including the delivery fee, within 14 days of receiving the cancellation notice and cancel the charge, with no cancellation fee. If you received the product, make it available to the institute where it was delivered to you and let the institute know.",
-          "- Cancelling for any other reason: we refund the amount paid within 14 days of receiving the cancellation notice and cancel the charge, without charging anything except a cancellation fee of up to 5% of the product price or ₪100, whichever is lower. The cancellation fee includes delivery and packaging costs, so the delivery fee is not deducted separately beyond that amount. If you received the product, return it to the institute at its place of business: {address}.",
+          "- Cancelling because of a defect, a mismatch with the description, failure to deliver on the agreed date or another breach by the business: we refund the amount paid, including the delivery fee, within 14 days of receiving the cancellation notice and cancel the charge and give you a copy of the charge cancellation notice, with no cancellation fee. If you received the product, make it available to the institute where it was delivered to you and let the institute know.",
+          "- Cancelling for any other reason: we refund the amount paid within 14 days of receiving the cancellation notice and cancel the charge and give you a copy of the charge cancellation notice, without charging anything except a cancellation fee of up to 5% of the product price or ₪100, whichever is lower. By law, the cancellation fee also covers delivery, packaging and any other cost of the purchase or its cancellation, and nothing else is deducted. If you received the product, return it to the institute at its place of business: {address}.",
           "- The institute may claim damages if the product's value has dropped because its condition has significantly deteriorated.",
           "- The right to cancel does not apply to products made specially for you, perishable goods, or products that can be recorded, reproduced or copied (such as a computer game or disc) if their original packaging has been opened.",
           "- More information: [Consumer Protection Law](https://www.nevo.co.il/law_html/law00/70305.htm) (Hebrew), [Consumer Protection and Fair Trade Authority](https://www.gov.il/he/pages/returns) (Hebrew)."

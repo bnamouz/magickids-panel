@@ -63,6 +63,7 @@ const load = (path, overrides = {}) => {
 let secret = 'x'.repeat(48);
 const pii = load('lib/store/pii.ts', { './flags': { storeSecret: () => secret } });
 const shared = load('lib/store/shared.ts');
+const business = load('lib/store/business.ts', { './shared': shared });
 
 test('only service role can reach store tables and RPCs', async () => {
   for (const role of ['anon', 'authenticated']) {
@@ -522,7 +523,7 @@ test('direct confirmation after settlement shares the cap, backoff and closure w
   db.from = ((orig) => (n) => { const q = orig(n); q.maybeSingle = () => q.then(r => ({ data: r.data?.[0] ?? null, error: r.error })); return q; })(db.from);
   const sends = [];
   const notify = load('lib/store/notify.ts', { '@/lib/supabase': { getSupabaseAdmin: () => db }, '@/lib/moxo/notification': { notifyOnce: async () => { sends.push(1); return 'failed'; } },
-    './flags': { storeWhatsAppEnabled: () => true }, './shared': shared });
+    './flags': { storeWhatsAppEnabled: () => true }, './shared': shared, './business': business });
   const at = (ms) => notify.notifyStorePaid('d1', { now: new Date(t0 + ms) });
   assert.equal(await at(0), 'failed'); assert.equal(row.notify_attempts, 1);
   assert.equal(await at(60_000), 'skipped', 'replayed IPN inside the backoff does not send');
@@ -578,13 +579,21 @@ test('order view: items, delivery and total for the owner; address hidden after 
   assert.doesNotMatch(adm.slice(adm.indexOf('export async function listAdminOrders'), adm.indexOf('export async function adminOrderDetail')), /ship_street/, 'list view has no full address');
 });
 
-test('paid confirmation promises no date and mentions shipping, not collection', () => {
-  const notify = load('lib/store/notify.ts', { '@/lib/supabase': {}, '@/lib/moxo/notification': {}, './flags': {}, './shared': shared });
+test('paid confirmation gives delivery and cancellation details without promising a date or another message', () => {
+  const phone = '00-123-4567';
+  const notify = load('lib/store/notify.ts', { '@/lib/supabase': {}, '@/lib/moxo/notification': {}, './flags': {}, './shared': shared,
+    './business': { STORE_BUSINESS: { phone: { value: phone } } } });
   const he = notify.storePaidMessage({ number: 'MKS-100001', total_agorot: 6990, language: 'he' });
   const ar = notify.storePaidMessage({ number: 'MKS-100001', total_agorot: 6990, language: 'ar' });
   const en = notify.storePaidMessage({ number: 'MKS-100001', total_agorot: 6990, language: 'en' });
-  assert.match(he, /נעדכן כשההזמנה תישלח/); assert.match(he, /₪69\.90/); assert.match(en, /when the order is shipped/); assert.match(ar, /نشحن الطلب/);
-  for (const m of [he, ar, en]) assert.doesNotMatch(m, /\d+\s*(ימי|days|أيام)|מחר|tomorrow/);
+  assert.match(he, /ההזמנה תישלח לכתובת שמסרתם\. לביטול עסקה:/);
+  assert.match(ar, /سيُرسَل الطلب إلى العنوان الذي أدخلتموه\. لإلغاء المعاملة:/);
+  assert.match(en, /The order will be sent to the address you entered\. To cancel the purchase:/);
+  for (const message of [he, ar, en]) {
+    assert.ok(message.includes(phone), 'uses the configured phone');
+    assert.match(message, /MKS-100001.*₪69\.90/);
+    assert.doesNotMatch(message, /!|\d+\s*(ימי|days|أيام)|מחר|tomorrow|נעדכן|سنُعلمكم|we will let you know/i);
+  }
 });
 
 test('no pickup wording left in store code (he/ar/en), statuses renamed everywhere', async () => {
@@ -610,7 +619,11 @@ test('terms follow the delivery-only wording of the law (14ג(ג)(1), 14ג(ו), 
   const he = storeTerms.he.sections.flatMap(x => x.lines).join('\n');
   assert.match(he, /מיום עשיית העסקה ועד 14 ימים מיום קבלת המוצר, או מיום קבלת מסמך פרטי העסקה, לפי המאוחר/);
   assert.match(he, /דמי ביטול של עד 5% ממחיר המוצר או 100 ₪, לפי הנמוך/);
-  assert.match(he, /דמי הביטול כוללים הוצאות משלוח ואריזה/);
+  assert.match(he, /דמי הביטול כוללים גם הוצאות משלוח, אריזה וכל הוצאה אחרת בשל העסקה או בשל ביטולה, ולא ינוכה סכום נוסף/);
+  const notices = { he: 'ונמסור לכם עותק מהודעת ביטול החיוב', ar: 'ونسلّمكم نسخة من إشعار إلغاء الخصم', en: 'and give you a copy of the charge cancellation notice' };
+  for (const [lang, notice] of Object.entries(notices)) {
+    assert.equal(storeTerms[lang].sections[4].lines.filter(line => line.includes(notice)).length, 2);
+  }
   assert.match(he, /מחזירים אותו למכון במקום עסקו/);
   assert.match(he, /מעמידים אותו לרשות המכון במקום שבו נמסר לכם/);
   assert.match(he, /המחיר הכולל, כולל דמי המשלוח/);

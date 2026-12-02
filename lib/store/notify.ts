@@ -2,14 +2,17 @@ import { getSupabaseAdmin } from '@/lib/supabase';
 import { notifyOnce } from '@/lib/moxo/notification';
 import { storeWhatsAppEnabled } from './flags';
 import { formatPrice } from './shared';
+import { STORE_BUSINESS } from './business';
 
 /** DRAFT wording — requires owner approval before STORE_ORDER_WHATSAPP_ENABLED is turned on. */
 export function storePaidMessage(o: { number: string; total_agorot: number; language: 'he' | 'ar' | 'en' }) {
+  const n = o.number;
   const total = formatPrice(o.total_agorot, o.language);
+  const phone = STORE_BUSINESS.phone.value;
   // Delivery only: no promised date (the delivery time is an owner detail shown in the order document).
-  if (o.language === 'ar') return `شكرًا! وصلنا الدفع للطلب ${o.number} (${total} شامل ض.ق.م والتوصيل). رح نبعتلكم رسالة لما نشحن الطلب.`;
-  if (o.language === 'en') return `Thank you. We received the payment for order ${o.number} (${total} incl. VAT and delivery). We will let you know when the order is shipped.`;
-  return `תודה! התשלום על הזמנה ${o.number} (${total} כולל מע״מ ומשלוח) התקבל. נעדכן כשההזמנה תישלח.`;
+  if (o.language === 'ar') return `مرحبًا، تم التحقق من دفع الطلب ${n} بمبلغ ${total}، شاملًا ضريبة القيمة المضافة ورسوم التوصيل. سيُرسَل الطلب إلى العنوان الذي أدخلتموه. لإلغاء المعاملة: ${phone} أو نموذج إلغاء المعاملة في الموقع.`;
+  if (o.language === 'en') return `Hello, payment for order ${n} of ${total}, including VAT and the delivery fee, has been verified. The order will be sent to the address you entered. To cancel the purchase: ${phone} or the cancellation form on the site.`;
+  return `שלום, התשלום על הזמנה ${n} בסך ${total}, כולל מע״מ ודמי משלוח, אומת. ההזמנה תישלח לכתובת שמסרתם. לביטול עסקה: ${phone} או טופס ביטול עסקה באתר.`;
 }
 
 /**

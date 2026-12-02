@@ -108,8 +108,8 @@ function OrderDetail({ id, changed, revision: listRevision, onClose }: { id: str
       </dl>
       <div><h3 className="font-bold">פריטים בעת ההזמנה</h3>
         <ul className="divide-y divide-slate-200">{order.items.map((item, i) => <li key={`${item.product_id}-${i}`} className="flex flex-wrap items-center justify-between gap-2 py-2"><span>{item.name} <bdi dir="ltr">×{item.qty}</bdi></span><span>{money(item.line_agorot)}</span></li>)}</ul>
-        <p className="flex flex-wrap justify-between gap-2 border-t border-slate-200 pt-2"><span>סה״כ מוצרים</span><span>{money(order.items_agorot)}</span></p>
-        <p className="flex flex-wrap justify-between gap-2"><span>משלוח</span><span>{money(order.shipping_agorot)}</span></p>
+        <p className="flex flex-wrap justify-between gap-2 border-t border-slate-200 pt-2"><span>סכום המוצרים</span><span>{money(order.items_agorot)}</span></p>
+        <p className="flex flex-wrap justify-between gap-2"><span>דמי משלוח</span><span>{money(order.shipping_agorot)}</span></p>
         <p className="border-t border-slate-200 pt-2 font-bold">סה״כ: {money(order.total_agorot)}</p>
       </div>
       {!!detail?.cancelRequests.length && <div><h3 className="font-bold">בקשות ביטול להזמנה</h3>
