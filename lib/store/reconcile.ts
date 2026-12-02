@@ -81,7 +81,7 @@ async function batch(outcome: { checked: number; errors: number; redacted: numbe
 /**
  * Paid confirmations that were not sent (definite failure only; 'unknown'/'sending' set notified_at and are never
  * resent). The queue is keyed on paid_at, not on the current status: a paid order that staff already moved to
- * 'ready' still gets it. Fair rotation: least recently attempted first, backoff 15 min x attempts, each attempt
+ * 'shipped' still gets it. Fair rotation: least recently attempted first, backoff 15 min x attempts, each attempt
  * claimed (compare-and-set) before sending, at most 5. Orders that will never get it are closed explicitly
  * (notify_skipped + audit), so nothing is dropped silently.
  */
@@ -95,7 +95,7 @@ export async function retryConfirmations(outcome: { errors: number }, now: Date,
   type Row = { id: string; status: string; paid_at: string; notify_attempts: number; notify_last_at: string | null };
   let sent = 0;
   for (const o of (open.data ?? []) as Row[]) {
-    const skip = o.notify_attempts >= NOTIFY_MAX ? 'attempts' : !['paid', 'ready'].includes(o.status) ? 'status'
+    const skip = o.notify_attempts >= NOTIFY_MAX ? 'attempts' : !['paid', 'shipped'].includes(o.status) ? 'status'
       : o.paid_at < cutoff ? 'window' : null;
     if (skip) {
       // Audit first: if the audit fails the row stays open and is retried next run (a rare duplicate audit row on

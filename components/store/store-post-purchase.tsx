@@ -5,12 +5,13 @@ import { ORDER_NUMBER_RE, ORDER_STATUSES, type OrderView, type StoreLang } from 
 import { STORE_BUSINESS, STORE_CANCEL_URL, STORE_TERMS_URL } from '@/lib/store/business';
 import { storeBrandCopy, storeCopy, storeDetailsCopy } from './store-copy';
 import { clearStoreAttempt, readStoreAttempt, storeMobile, takeStoreBookmark, TOKEN_RE, writeCart } from './store-cart-data';
-import { Pickup, Price, StoreBusinessDetails, StoreBusinessText, StoreIcon, StoreProductWarnings, storeHref } from './store-ui';
+import { Delivery, Price, StoreBusinessDetails, StoreBusinessText, StoreIcon, StoreProductWarnings, storeHref } from './store-ui';
 
 function orderPayload(payload: unknown): OrderView | null {
   const p = payload as Partial<OrderView> | null;
   if (!p || typeof p.number !== 'string' || !ORDER_NUMBER_RE.test(p.number) || !p.status || !ORDER_STATUSES.includes(p.status) ||
       !Array.isArray(p.items) || !Number.isSafeInteger(p.total_agorot) || (p.total_agorot ?? 0) < 0 ||
+      !Number.isSafeInteger(p.items_agorot) || !Number.isSafeInteger(p.shipping_agorot) || (p.items_agorot ?? 0) + (p.shipping_agorot ?? 0) !== p.total_agorot ||
       !p.business || !p.created_at || !Number.isFinite(Date.parse(p.created_at))) return null;
   return p as OrderView;
 }
@@ -118,7 +119,7 @@ export function StoreOrder({ lang, otherSession, salesOpen }: { lang: StoreLang;
   const underReview = state === 'review' || view?.payment === 'review';
   // Do not infer a safe retry from a local timeout or the server's display status.
   const retryOrder = waiting && !underReview && view?.can_start_again === true;
-  const paid = !underReview && (state === 'paid' || state === 'ready' || state === 'collected');
+  const paid = !underReview && (state === 'paid' || state === 'shipped' || state === 'delivered');
   const date = (ts: string) => new Intl.DateTimeFormat(lang === 'ar' ? 'ar-IL-u-nu-latn' : `${lang}-IL`, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Jerusalem' }).format(new Date(ts));
   const phone = view?.business.phone ?? STORE_BUSINESS.phone;
   const text = !view ? null : underReview ? t.states.review
@@ -164,8 +165,13 @@ export function StoreOrder({ lang, otherSession, salesOpen }: { lang: StoreLang;
         </div><Price small value={item.line_agorot} lang={lang} />
         <StoreProductWarnings ageMonths={item.age_months} smallParts={item.small_parts_warning} lang={lang} />
       </li>)}</ul>
+      <div className="mks-order-row"><span>{t.itemsTotal}</span><Price small value={view.items_agorot} lang={lang} total /></div>
+      <div className="mks-order-row"><span>{t.shipping}</span><Price small value={view.shipping_agorot} lang={lang} total /></div>
       <div className="mks-total"><strong>{t.total}</strong><Price value={view.total_agorot} lang={lang} total /></div>
-      <Pickup lang={lang} business={view.business} detail />
+      {view.address && <div className="text-sm"><p className="font-bold">{b.shipTo}</p>
+        <p><bdi>{view.address.street}</bdi>{view.address.unit && <>, <bdi>{view.address.unit}</bdi></>}</p>
+        <p><bdi>{view.address.city}</bdi>{view.address.zip && <> <bdi dir="ltr">{view.address.zip}</bdi></>}</p></div>}
+      <Delivery lang={lang} business={view.business} detail />
       <div className="grid gap-2 text-sm sm:grid-cols-2"><StoreBusinessDetails lang={lang} business={view.business} /></div>
       <div className="flex flex-wrap gap-3">
         <a className="mks-link" href={storeHref(view.terms_url === STORE_TERMS_URL ? view.terms_url : STORE_TERMS_URL, lang)}>{t.terms}</a>

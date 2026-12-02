@@ -20,7 +20,7 @@ await pg.exec(`create role anon; create role authenticated; create role service_
     amount_ils integer, updated_at timestamptz, created_at timestamptz
   );`);
 for (const n of ['20261123120000_prescription_renewals', '20261129120000_upay_payments', '20261130090000_adhd_card_payments',
-  '20261130150000_upay_stage3', '20261202090000_mks_store']) await pg.exec(sql(n));
+  '20261130150000_upay_stage3', '20261202090000_mks_store', '20261203090000_mks_store_delivery']) await pg.exec(sql(n));
 
 const query = (text, args = []) => pg.query(text, args);
 const one = async (text, args) => (await query(text, args)).rows[0];
@@ -37,8 +37,14 @@ const product = async (o = {}) => {
   if (o.active ?? true) await query('update store_products set active=true where id=$1', [r.id]);
   return one('select * from store_products where id=$1', [r.id]);
 };
-const checkout = (items, expected, o = {}) => one(`select store_checkout($1,$2::jsonb,'הורה דמה','+972501234567',null,null,'he',$3,$4,$5) as r`,
-  [o.key ?? randomUUID(), JSON.stringify(items), expected, o.hash ?? hash(), o.ref ?? ref()]).then(x => x.r);
+const FEE = 2000;
+const ADDR = { city: 'שפרעם', street: 'הרצל 1', unit: 'דירה 2', zip: '1234567' };
+// `expected` is the products total; the delivery fee is added the way the cart does (o.raw sends `expected` as is).
+const checkout = (items, expected, o = {}) => {
+  const a = { ...ADDR, ...o.address };
+  return one(`select store_checkout($1,$2::jsonb,'הורה דמה','+972501234567',null,null,$6,$7,$8,$9,'he',$3,$4,$5) as r`,
+    [o.key ?? randomUUID(), JSON.stringify(items), o.raw ? expected : expected + FEE, o.hash ?? hash(), o.ref ?? ref(), a.city, a.street, a.unit, a.zip]).then(x => x.r);
+};
 const order = (id) => one('select * from store_orders where id=$1', [id]);
 const pay = (orderId) => one('select * from upay_payments where target_id=$1', [orderId]);
 const credit = (orderId, cashier, extra = '') => one(`update upay_payments set status='paid', paid_at=now(), upay_cashierid=$2 ${extra}
@@ -62,7 +68,7 @@ test('only service role can reach store tables and RPCs', async () => {
   for (const role of ['anon', 'authenticated']) {
     for (const t of ['store_products', 'store_orders', 'store_order_items', 'store_cancel_requests'])
       assert.equal((await one(`select has_table_privilege($1,$2,'SELECT') as ok`, [role, `public.${t}`])).ok, false, `${role} ${t}`);
-    for (const f of ['store_checkout(uuid,jsonb,text,text,text,text,text,integer,text,text)', 'store_settle(uuid)', 'store_redact_orders(uuid[],timestamptz)',
+    for (const f of ['store_checkout(uuid,jsonb,text,text,text,text,text,text,text,text,text,integer,text,text)', 'store_settle(uuid)', 'store_redact_orders(uuid[],timestamptz)',
       'store_set_status(uuid,uuid,text)', 'store_resolve_cancel(uuid,uuid,text)', 'store_flag_duplicate(uuid,text[])'])
       assert.equal((await one(`select has_function_privilege($1,$2,'EXECUTE') as ok`, [role, `public.${f}`])).ok, false, `${role} ${f}`);
   }
@@ -110,15 +116,19 @@ test('order items snapshot age and warnings as they were at purchase', async () 
 test('server prices win: tampered expected total is refused and nothing is written', async () => {
   const p = await product({ price: 4990 });
   const before = await count('store_orders');
-  await assert.rejects(checkout([{ productId: p.id, qty: 2 }], 100), /store_price_changed:9980/);
+  await assert.rejects(checkout([{ productId: p.id, qty: 2 }], 100), /store_price_changed:11980/);
+  // The products total without the fee is a tampered total too: the fee cannot be skipped by the client.
+  await assert.rejects(checkout([{ productId: p.id, qty: 2 }], 9980, { raw: true }), /store_price_changed:11980/);
   assert.equal(await count('store_orders'), before);
-  assert.equal(await count('upay_payments', `purpose='store_order' and expected_amount=99.80`), 0);
+  assert.equal(await count('upay_payments', `purpose='store_order' and expected_amount in (99.80, 119.80)`), 0);
   const r = await checkout([{ productId: p.id, qty: 2 }], 9980);
-  assert.equal(r.total_agorot, 9980);
+  assert.deepEqual([r.items_agorot, r.shipping_agorot, r.total_agorot], [9980, 2000, 11980]);
   assert.match(r.number, /^MKS-\d{6}$/);
   const items = (await query('select * from store_order_items where order_id=$1', [r.id])).rows;
   assert.deepEqual(items.map(i => [i.qty, i.unit_agorot, i.line_agorot]), [[2, 4990, 9980]]);
-  assert.equal((await pay(r.id)).expected_amount, '99.80');
+  assert.equal((await pay(r.id)).expected_amount, '119.80', 'UPAY is charged products + delivery');
+  const o = await order(r.id);
+  assert.deepEqual([o.total_agorot, o.shipping_agorot, o.ship_city, o.ship_street, o.ship_unit, o.ship_zip], [11980, 2000, 'שפרעם', 'הרצל 1', 'דירה 2', '1234567']);
   assert.equal((await pay(r.id)).purpose, 'store_order');
 });
 
@@ -131,17 +141,19 @@ test('inactive, out-of-stock and unpriced products are refused with their ids', 
   await assert.rejects(checkout([{ productId: randomUUID(), qty: 1 }], 1), /store_unavailable/);
 });
 
-test('limits: qty 1-10, at most 20 lines, no duplicates, total at most 5,000 NIS', async () => {
+test('limits: qty 1-10, at most 20 lines, no duplicates, total incl. delivery at most 5,000 NIS', async () => {
   const p = await product({ price: 100 });
   for (const items of [[{ productId: p.id, qty: 0 }], [{ productId: p.id, qty: 11 }], [{ productId: p.id, qty: 1.5 }],
     [{ productId: p.id, qty: '1' }], [], [{ productId: p.id, qty: 1 }, { productId: p.id, qty: 1 }], [{ productId: 'x', qty: 1 }]])
     await assert.rejects(checkout(items, 100), /store_invalid/, JSON.stringify(items));
   const many = await Promise.all(Array.from({ length: 21 }, () => product({ price: 100 })));
   await assert.rejects(checkout(many.map(m => ({ productId: m.id, qty: 1 })), 2100), /store_invalid/);
-  assert.equal((await checkout(many.slice(0, 20).map(m => ({ productId: m.id, qty: 1 })), 2000)).total_agorot, 2000);
+  assert.equal((await checkout(many.slice(0, 20).map(m => ({ productId: m.id, qty: 1 })), 2000)).total_agorot, 4000);
   const big = await product({ price: 260000 });
   await assert.rejects(checkout([{ productId: big.id, qty: 2 }], 520000), /store_limits/);
-  assert.equal((await checkout([{ productId: (await product({ price: 250000 })).id, qty: 2 }], 500000)).total_agorot, 500000);
+  // 5,000 NIS products + 20 NIS delivery would exceed the cap; 4,980 + 20 is the maximum.
+  await assert.rejects(checkout([{ productId: (await product({ price: 250000 })).id, qty: 2 }], 500000), /store_limits/);
+  assert.equal((await checkout([{ productId: (await product({ price: 249000 })).id, qty: 2 }], 498000)).total_agorot, 500000);
 });
 
 test('idempotency key and token hash cannot be reused', async () => {
@@ -200,18 +212,27 @@ test('staff status transitions are enforced and audited', async () => {
   const p = await product();
   const a = await checkout([{ productId: p.id, qty: 1 }], 4990);
   const st = (s) => one(`select store_set_status($1,$2,$3) as r`, [a.id, actor, s]).then(x => x.r);
-  assert.equal(await st('ready'), 'bad_transition');
-  assert.equal(await st('collected'), 'bad_transition');
+  assert.equal(await st('shipped'), 'bad_transition');
+  assert.equal(await st('delivered'), 'bad_transition');
   await settle(await credit(a.id, '9100'));
-  assert.equal(await st('collected'), 'bad_transition');
-  assert.equal(await st('ready'), 'ok');
-  assert.equal(await st('collected'), 'ok');
+  assert.equal(await st('delivered'), 'bad_transition');
+  assert.equal(await st('ready'), 'bad_transition', 'old pickup status is gone');
+  assert.equal(await st('collected'), 'bad_transition', 'old pickup status is gone');
+  assert.equal(await st('shipped'), 'ok');
+  assert.equal(await st('delivered'), 'ok');
   assert.equal(await st('cancelled'), 'bad_transition');
   assert.equal(await st('paid'), 'bad_transition');
-  assert.equal(await one(`select store_set_status($1,$2,'ready') as r`, [randomUUID(), actor]).then(x => x.r), 'not_found');
-  const o = await order(a.id); assert.ok(o.ready_at && o.collected_at);
+  assert.equal(await one(`select store_set_status($1,$2,'shipped') as r`, [randomUUID(), actor]).then(x => x.r), 'not_found');
+  const o = await order(a.id); assert.ok(o.shipped_at && o.delivered_at);
+  assert.equal(o.status, 'delivered');
   assert.deepEqual((await query(`select action, metadata->>'from' as f from audit_log where entity_id=$1 order by action desc`, [a.id])).rows,
-    [{ action: 'store_order_ready', f: 'paid' }, { action: 'store_order_collected', f: 'ready' }]);
+    [{ action: 'store_order_shipped', f: 'paid' }, { action: 'store_order_delivered', f: 'shipped' }]);
+  for (const bad of ['ready', 'collected']) await assert.rejects(query('update store_orders set status=$2 where id=$1', [a.id, bad]), /check constraint/);
+  // A shipped order can still be cancelled (e.g. a cancellation notice before delivery).
+  const b = await checkout([{ productId: p.id, qty: 1 }], 4990);
+  await settle(await credit(b.id, '9101'));
+  assert.equal(await one(`select store_set_status($1,$2,'shipped') as r`, [b.id, actor]).then(x => x.r), 'ok');
+  assert.equal(await one(`select store_set_status($1,$2,'cancelled') as r`, [b.id, actor]).then(x => x.r), 'ok');
 });
 
 test('redaction: abandoned orders only after a recent no-payment lookup; paid and review orders kept', async () => {
@@ -224,7 +245,10 @@ test('redaction: abandoned orders only after a recent no-payment lookup; paid an
   const n = await one(`select store_redact_orders($1::uuid[], now()-interval '1 hour') as n`, [ids]).then(x => x.n);
   assert.equal(n, 1);
   const l = await order(looked.id);
-  assert.deepEqual([l.name, l.phone, l.email, l.note], [null, null, null, null]); assert.ok(l.redacted_at);
+  // Every personal column (lib/store/pii.ts ORDER_PII_COLUMNS), including the delivery address, is cleared together.
+  assert.deepEqual(pii.ORDER_PII_COLUMNS.map(c => l[c]), pii.ORDER_PII_COLUMNS.map(() => null)); assert.ok(l.redacted_at);
+  assert.ok(pii.ORDER_PII_COLUMNS.includes('ship_street') && pii.ORDER_PII_COLUMNS.includes('ship_city'));
+  assert.equal(l.shipping_agorot, 2000, 'amounts are kept');
   for (const r of [notLooked, recent, paidOld]) assert.ok((await order(r.id)).phone, 'kept');
   // A redacted order that is then paid is never fulfilled.
   assert.equal(await settle(await credit(looked.id, '9201')), true);
@@ -272,6 +296,15 @@ test('order number and contract constants agree with the database', async () => 
   const r = await checkout([{ productId: p.id, qty: 1 }], 4990);
   assert.match(r.number, shared.ORDER_NUMBER_RE);
   assert.equal(shared.LIMITS.maxQty, 10); assert.equal(shared.LIMITS.maxLines, 20); assert.equal(shared.LIMITS.maxTotalAgorot, 500000);
+  assert.equal(shared.DELIVERY_FEE_AGOROT, 2000); assert.equal(shared.LIMITS.maxItemsAgorot, 498000); assert.equal(shared.orderTotal(4990), 6990);
+  const col = await one(`select column_default from information_schema.columns where table_name='store_orders' and column_name='shipping_agorot'`);
+  assert.equal(col.column_default, String(shared.DELIVERY_FEE_AGOROT), 'DB default = DELIVERY_FEE_AGOROT');
+  assert.equal(r.shipping_agorot, shared.DELIVERY_FEE_AGOROT, 'RPC fee = DELIVERY_FEE_AGOROT');
+  await assert.rejects(query('update store_orders set shipping_agorot=0 where id=$1', [r.id]), /check constraint/);
+  await assert.rejects(query('update store_orders set total_agorot=500001 where id=$1', [r.id]), /check constraint/);
+  await assert.rejects(query('update store_orders set ship_city=null where id=$1', [r.id]), /check constraint/);
+  assert.deepEqual([...shared.ORDER_STATUSES].filter(s => s !== 'expired').sort(),
+    ['awaiting_payment', 'cancelled', 'delivered', 'paid', 'review', 'shipped']);
   assert.deepEqual([...shared.STORE_COLLECTIONS].sort(), ['adhd', 'baby', 'games']);
   await assert.rejects(query(`update store_orders set phone='+972401234567' where id=$1`, [r.id]), /check constraint/);
 });
@@ -342,11 +375,15 @@ test('import validation: bad records abort the whole run; under-3 mirror matches
   assert.equal(buildRow({ ...catalog[0], image_file: '../x.jpg' }).image_paths.length, 0);
 });
 
-test('store cannot be enabled while business or pickup details are TODO-OWNER', () => {
-  const business = load('lib/store/business.ts');
+test('store cannot be enabled while business or delivery details are TODO-OWNER', () => {
+  const business = load('lib/store/business.ts', { './shared': shared });
   const missing = business.missingBusinessFields();
-  // Owner supplied identity, address, email and receipt details; pickup hours and terms approval still gate opening.
-  assert.deepEqual(missing, ['pickup_hours.he', 'pickup_hours.ar', 'pickup_hours.en', 'terms_approved']);
+  // Owner supplied identity, address, email, receipt and the delivery fee; delivery method/time/area (s.14ג(א)(4))
+  // and terms approval still gate opening.
+  assert.deepEqual(missing, ['delivery_method.he', 'delivery_method.ar', 'delivery_method.en', 'delivery_time.he', 'delivery_time.ar', 'delivery_time.en',
+    'delivery_area.he', 'delivery_area.ar', 'delivery_area.en', 'terms_approved']);
+  assert.deepEqual(business.STORE_BUSINESS.delivery_fee, { value: '₪20', todo: false });
+  assert.ok(!('pickup' in business.STORE_BUSINESS) && !('pickup_hours' in business.STORE_BUSINESS));
   assert.match(business.STORE_BUSINESS.business_number.value, /^\d{9}$/);
   assert.equal(business.storeBusinessReady(), false);
   assert.doesNotMatch(business.STORE_BUSINESS.name.value, /[\u0590-\u05ff\u0600-\u06ff]/, 'brand name is script-neutral');
@@ -450,12 +487,12 @@ function fakeDb(tables) {
   } };
 }
 
-test('confirmation retries: fair rotation with backoff, cap, ready still served, terminal statuses closed with audit', async () => {
+test('confirmation retries: fair rotation with backoff, cap, shipped still served, terminal statuses closed with audit', async () => {
   const t0 = Date.parse('2026-12-02T12:00:00Z');
   const mk = (i, x = {}) => ({ id: `o${i}`, status: 'paid', paid_at: new Date(t0 - 3600_000 + i).toISOString(), notified_at: null, notify_skipped: null,
     notify_attempts: 0, notify_last_at: null, ...x });
   const tables = { store_orders: [1, 2, 3, 4, 5, 6].map(i => mk(i)), audit_log: [] };
-  tables.store_orders.push(mk(7, { status: 'ready' }), mk(8, { status: 'cancelled' }), mk(9, { paid_at: new Date(t0 - 3 * 86400_000).toISOString() }));
+  tables.store_orders.push(mk(7, { status: 'shipped' }), mk(8, { status: 'cancelled' }), mk(9, { paid_at: new Date(t0 - 3 * 86400_000).toISOString() }));
   const db = fakeDb(tables);
   const rec = load('lib/store/reconcile.ts', { '@/lib/supabase': { getSupabaseAdmin: () => db }, '@/lib/payments/upay': {}, '@/lib/payments/upay-service': {},
     './settle': {}, './notify': { NOTIFY_MAX: 5, NOTIFY_BACKOFF_MS: 15 * 60_000 }, './flags': {} });
@@ -469,7 +506,7 @@ test('confirmation retries: fair rotation with backoff, cap, ready still served,
   assert.deepEqual(tables.audit_log.map(a => [a.entity_id, a.action, a.metadata.reason]).sort(),
     [['o8', 'store_paid_confirmation_skipped', 'status'], ['o9', 'store_paid_confirmation_skipped', 'window']]);
   await run(60_000);
-  assert.deepEqual(tried.splice(0), ['o6', 'o7'], 'never-tried rows go first; the failing five are in backoff; ready is served');
+  assert.deepEqual(tried.splice(0), ['o6', 'o7'], 'never-tried rows go first; the failing five are in backoff; shipped is served');
   for (let k = 1; k <= 6; k++) await run(k * 24 * 3600_000 / 24);
   assert.ok(tables.store_orders.filter(o => o.id <= 'o7' && o.id !== 'o8').every(o => o.notify_attempts <= 5));
   await run(30 * 3600_000);
@@ -495,4 +532,87 @@ test('direct confirmation after settlement shares the cap, backoff and closure w
   row.notify_attempts = 1; row.notify_skipped = 'status';
   assert.equal(await at(20 * 3600_000), 'skipped', 'closed rows are never sent');
   assert.equal(sends.length, 2);
+});
+
+test('checkout RPC: address is required and validated; the fee is computed on the server', async () => {
+  const p = await product({ price: 4990 });
+  for (const address of [{ city: '' }, { street: ' ' }, { city: null }, { zip: '123' }, { zip: '12345678' }, { street: 'רחוב\u0007' }, { city: 'x'.repeat(61) }])
+    await assert.rejects(checkout([{ productId: p.id, qty: 1 }], 4990, { address }), /store_invalid|check constraint/, JSON.stringify(address));
+  const r = await checkout([{ productId: p.id, qty: 1 }], 4990, { address: { city: '  חיפה ', street: 'הגפן 3', unit: '', zip: '' } });
+  const o = await order(r.id);
+  assert.deepEqual([o.ship_city, o.ship_street, o.ship_unit, o.ship_zip, o.total_agorot], ['חיפה', 'הגפן 3', null, null, 6990]);
+  const items = await one('select sum(line_agorot)::int as s from store_order_items where order_id=$1', [r.id]);
+  assert.equal(items.s + o.shipping_agorot, o.total_agorot, 'total = items + delivery');
+});
+
+test('checkout API: address schema (zod), BIDI/control filter, expected total includes delivery', async () => {
+  const input = load('lib/store/input.ts', { '@/lib/payments/stage3': {}, './shared': shared });
+  const ok = (a) => input.addressSchema.safeParse(a).success;
+  assert.equal(ok({ city: 'שפרעם', street: 'הרצל 1' }), true);
+  assert.equal(ok({ city: 'شفاعمرو', street: 'شارع 9', unit: 'ط 2', zip: '١٢٣٤٥٦٧' }), true);
+  assert.deepEqual(input.addressSchema.parse({ city: ' עכו ', street: 'א 1', zip: '12345-67' }), { city: 'עכו', street: 'א 1', zip: '1234567' });
+  for (const a of [{ city: 'ש', street: 'הרצל 1' }, { city: 'שפרעם' }, { city: 'שפרעם', street: 'הרצל\u202e 1' }, { city: 'שפרעם\u0000', street: 'הרצל 1' },
+    { city: 'שפרעם', street: 'הרצל 1', zip: '12' }, { city: 'שפרעם', street: 'הרצל 1', unit: 'x'.repeat(61) }, { city: 'שפרעם', street: 'הרצל 1', extra: 1 },
+    { city: 'שפרעם', street: 'x'.repeat(101) }]) assert.equal(ok(a), false, JSON.stringify(a));
+  const route = readFileSync('app/api/store/checkout/route.ts', 'utf8');
+  assert.match(route, /address: addressSchema, acceptTerms/);
+  const schema = route.slice(route.indexOf('const body = z.object('), route.indexOf('}).strict();'));
+  assert.doesNotMatch(schema, /\b\w*(shipping|fee)\w*\s*:/i, 'the client cannot send a delivery fee (strict body has no such field)');
+  const co = readFileSync('lib/store/checkout.ts', 'utf8');
+  assert.match(co, /expectedTotalAgorot < 100 \+ DELIVERY_FEE_AGOROT/);
+  assert.match(co, /d\.shipping_agorot !== DELIVERY_FEE_AGOROT/);
+  const basket = readFileSync('components/store/store-basket.tsx', 'utf8');
+  assert.match(basket, /const total = orderTotal\(items\)/);
+  assert.match(basket, /expectedTotalAgorot: basket\.total/);
+});
+
+test('order view: items, delivery and total for the owner; address hidden after redaction', () => {
+  const orders = load('lib/store/orders.ts', { '@/lib/supabase': { getSupabaseAdmin: () => null }, './business': {}, './session': {}, './shared': shared });
+  assert.deepEqual(orders.orderAddress({ ship_city: 'חיפה', ship_street: 'הגפן 3', ship_unit: null, ship_zip: '1234567' }), { city: 'חיפה', street: 'הגפן 3', unit: null, zip: '1234567' });
+  assert.equal(orders.orderAddress({ ship_city: null, ship_street: null, ship_unit: null, ship_zip: null }), null);
+  const src = readFileSync('lib/store/orders.ts', 'utf8');
+  assert.match(src, /items_agorot: o\.total_agorot - o\.shipping_agorot, shipping_agorot: o\.shipping_agorot, total_agorot: o\.total_agorot/);
+  assert.match(src, /address: orderAddress\(o\)/);
+  const adm = readFileSync('lib/store/admin.ts', 'utf8');
+  assert.match(adm, /address: orderAddress\(o\)/);
+  assert.doesNotMatch(adm.slice(adm.indexOf('export async function listAdminOrders'), adm.indexOf('export async function adminOrderDetail')), /ship_street/, 'list view has no full address');
+});
+
+test('paid confirmation promises no date and mentions shipping, not collection', () => {
+  const notify = load('lib/store/notify.ts', { '@/lib/supabase': {}, '@/lib/moxo/notification': {}, './flags': {}, './shared': shared });
+  const he = notify.storePaidMessage({ number: 'MKS-100001', total_agorot: 6990, language: 'he' });
+  const ar = notify.storePaidMessage({ number: 'MKS-100001', total_agorot: 6990, language: 'ar' });
+  const en = notify.storePaidMessage({ number: 'MKS-100001', total_agorot: 6990, language: 'en' });
+  assert.match(he, /נעדכן כשההזמנה תישלח/); assert.match(he, /₪69\.90/); assert.match(en, /when the order is shipped/); assert.match(ar, /نشحن الطلب/);
+  for (const m of [he, ar, en]) assert.doesNotMatch(m, /\d+\s*(ימי|days|أيام)|מחר|tomorrow/);
+});
+
+test('no pickup wording left in store code (he/ar/en), statuses renamed everywhere', async () => {
+  const { readdirSync, statSync } = await import('node:fs');
+  const walk = (d) => readdirSync(d).flatMap(f => { const x = `${d}/${f}`; return statSync(x).isDirectory() ? walk(x) : [x]; });
+  const files = ['lib/store', 'components/store', 'app/store', 'app/api/store', 'app/api/admin/store'].flatMap(walk).filter(f => /\.(ts|tsx|css)$/.test(f));
+  // Arabic "استلام" alone also means receiving goods/notices (s.14ג(ג)(1) wording); only pickup forms are banned.
+  const banned = /pickup|pick up|picked up|איסוף|לאיסוף|נאספ|الاستلام|للاستلام|استلام ذاتي|يُستلَم|PICKUP/i;
+  for (const f of files) assert.doesNotMatch(readFileSync(f, 'utf8'), banned, f);
+  for (const f of files) assert.doesNotMatch(readFileSync(f, 'utf8'), /'ready'\s*\|\s*'collected'|'collected'|collected_at|ready_at/, f);
+  const copy = readFileSync('components/store/store-copy.ts', 'utf8');
+  for (const k of ['shipped:', 'delivered:', 'shipping:', 'itemsTotal:', 'city:', 'street:', 'unit:', 'zip:']) assert.equal(copy.split(k).length - 1 >= 3, true, k);
+});
+
+test('terms follow the delivery-only wording of the law (14ג(ג)(1), 14ג(ו), 14ה)', () => {
+  const src = readFileSync('components/store/store-terms-copy.ts', 'utf8');
+  const { storeTerms } = load('components/store/store-terms-copy.ts');
+  for (const l of ['he', 'ar', 'en']) {
+    const all = storeTerms[l].sections.flatMap(x => x.lines).join('\n');
+    for (const k of ['{delivery_method}', '{delivery_time}', '{delivery_area}', '{delivery_fee}']) assert.ok(all.includes(k), `${l} ${k}`);
+    assert.equal(storeTerms[l].sections.length, 7, 'privacy/cancel anchors keep their index');
+  }
+  const he = storeTerms.he.sections.flatMap(x => x.lines).join('\n');
+  assert.match(he, /מיום עשיית העסקה ועד 14 ימים מיום קבלת המוצר, או מיום קבלת מסמך פרטי העסקה, לפי המאוחר/);
+  assert.match(he, /דמי ביטול של עד 5% ממחיר המוצר או 100 ₪, לפי הנמוך/);
+  assert.match(he, /דמי הביטול כוללים הוצאות משלוח ואריזה/);
+  assert.match(he, /מחזירים אותו למכון במקום עסקו/);
+  assert.match(he, /מעמידים אותו לרשות המכון במקום שבו נמסר לכם/);
+  assert.match(he, /המחיר הכולל, כולל דמי המשלוח/);
+  assert.doesNotMatch(src, /TODO/);
 });

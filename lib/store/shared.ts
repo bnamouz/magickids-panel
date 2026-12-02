@@ -7,13 +7,22 @@ export const storeLang = (v: unknown): StoreLang => (v === 'ar' || v === 'en' ? 
 export const STORE_COLLECTIONS = ['adhd', 'games', 'baby'] as const;
 export type StoreCollection = typeof STORE_COLLECTIONS[number];
 
-export const ORDER_STATUSES = ['awaiting_payment', 'paid', 'review', 'cancelled', 'ready', 'collected', 'expired'] as const;
+export const ORDER_STATUSES = ['awaiting_payment', 'paid', 'review', 'cancelled', 'shipped', 'delivered', 'expired'] as const;
 export type OrderStatus = typeof ORDER_STATUSES[number];
 export type OrderPayment = 'pending' | 'paid' | 'failed' | 'review' | null;
 
-export const LIMITS = { maxQty: 10, maxLines: 20, maxTotalAgorot: 500_000 } as const;
+/** Delivery only. One flat fee per order, VAT included, no free-shipping threshold. Must equal the
+ *  shipping_agorot default/check and the fee in store_checkout (supabase/migrations/20261203090000_mks_store_delivery.sql). */
+export const DELIVERY_FEE_AGOROT = 2000;
+/** maxTotalAgorot is the charged total including delivery; the products alone may reach maxItemsAgorot. */
+export const LIMITS = { maxQty: 10, maxLines: 20, maxTotalAgorot: 500_000, maxItemsAgorot: 500_000 - DELIVERY_FEE_AGOROT } as const;
 export const ORDER_NUMBER_RE = /^MKS-\d{6}$/;
-export const PICKUP = 'institute_shefaram' as const;
+/** Server-side total: products + the flat delivery fee (the browser never sends the fee). */
+export const orderTotal = (itemsAgorot: number) => itemsAgorot + DELIVERY_FEE_AGOROT;
+/** Delivery address limits (same in the checkout API, the RPC and the table checks). */
+export const ADDRESS_LIMITS = { city: [2, 60], street: [2, 100], unit: [0, 60] } as const;
+export const ZIP_RE = /^\d{7}$/;
+export type DeliveryAddress = { city: string; street: string; unit: string | null; zip: string | null };
 
 export type PublicProduct = {
   id: string; slug: string; name: string; description: string;      // localized, fallback he
@@ -24,14 +33,17 @@ export type PublicProduct = {
   /** "Not intended for children under 3" (age 3+). */ under3_warning: boolean;
   /** Staff confirmed small parts: show the choking-hazard line. */ small_parts_warning: boolean; in_stock: boolean; images: string[]; demo: boolean;
 };
-/** Business/pickup details from lib/store/business.ts. A value with todo=true is a placeholder (TODO-OWNER). */
+/** Business/delivery details from lib/store/business.ts. A value with todo=true is a placeholder (TODO-OWNER). */
 export type BusinessField = { value: string; todo: boolean };
 /** A business detail shown in the page language. */
 export type LocalizedBusinessField = { he: BusinessField; ar: BusinessField; en: BusinessField };
 export type StoreBusiness = {
   name: BusinessField; legal_name: BusinessField; business_number: BusinessField; address: LocalizedBusinessField;
   phone: BusinessField; whatsapp: BusinessField; email: BusinessField;
-  pickup: LocalizedBusinessField; pickup_hours: LocalizedBusinessField;
+  /** Flat delivery fee per order, VAT included (from DELIVERY_FEE_AGOROT). */
+  delivery_fee: BusinessField;
+  /** Consumer Protection Law s.14ג(א)(4): how and when the goods are supplied, and where delivery is offered. */
+  delivery_method: LocalizedBusinessField; delivery_time: LocalizedBusinessField; delivery_area: LocalizedBusinessField;
   /** Who issues the receipt/tax invoice. */
   receipt: LocalizedBusinessField;
   /** Owner approved the terms and cancellation policy texts (value is a version/date). */
@@ -45,7 +57,10 @@ export type OrderItemView = {
 /** Status page = order details document (s.14ג(ב)): business, items with details, price incl. VAT, terms links. */
 export type OrderView = {
   number: string; status: OrderStatus; payment: OrderPayment; items: OrderItemView[];
-  total_agorot: number; created_at: string; paid_at: string | null; pickup: typeof PICKUP;
+  /** items_agorot + shipping_agorot = total_agorot (the amount charged by UPAY). */
+  items_agorot: number; shipping_agorot: number; total_agorot: number; created_at: string; paid_at: string | null;
+  /** Owner of the order only (token/session holder). null after redaction. */
+  address: DeliveryAddress | null;
   business: StoreBusiness; terms_url: string; cancel_url: string;
   /** Server decision: a new order may be offered only when this attempt is known not to have charged
    *  (payment failed, or expired and a lookup after expiry found no transaction / a decline). Never for

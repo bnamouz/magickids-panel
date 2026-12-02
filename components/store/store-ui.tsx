@@ -14,14 +14,15 @@ function businessPlaceholder(field: BusinessField, lang: StoreLang) {
 }
 
 export function StoreBusinessText({ text, lang }: { text: string; lang: StoreLang }) {
-  const { legal_name, business_number, address, phone, whatsapp, email, pickup, pickup_hours, receipt } = STORE_BUSINESS;
-  const fields = { legal_name, business_number, address: address[lang], phone, whatsapp, email, pickup: pickup[lang], pickup_hours: pickup_hours[lang], receipt: receipt[lang] };
-  return <>{text.split(/(\{(?:legal_name|business_number|address|phone|whatsapp|email|pickup|pickup_hours|receipt)\})/).map((part, i) => {
+  const { legal_name, business_number, address, phone, whatsapp, email, delivery_fee, delivery_method, delivery_time, delivery_area, receipt } = STORE_BUSINESS;
+  const fields = { legal_name, business_number, address: address[lang], phone, whatsapp, email, delivery_fee,
+    delivery_method: delivery_method[lang], delivery_time: delivery_time[lang], delivery_area: delivery_area[lang], receipt: receipt[lang] };
+  return <>{text.split(/(\{(?:legal_name|business_number|address|phone|whatsapp|email|delivery_fee|delivery_method|delivery_time|delivery_area|receipt)\})/).map((part, i) => {
     if (!part.startsWith('{')) return <Fragment key={i}>{part}</Fragment>;
     const key = part.slice(1, -1) as keyof typeof fields;
     const field = fields[key];
     if (!field) return <Fragment key={i}>{part}</Fragment>;
-    return <bdi key={i} dir={['phone', 'whatsapp', 'email', 'business_number'].includes(key) ? 'ltr' : undefined}>{businessPlaceholder(field, lang)}</bdi>;
+    return <bdi key={i} dir={['phone', 'whatsapp', 'email', 'business_number', 'delivery_fee'].includes(key) ? 'ltr' : undefined}>{businessPlaceholder(field, lang)}</bdi>;
   })}</>;
 }
 
@@ -106,13 +107,16 @@ export function StoreProductWarnings({ ageMonths, smallParts, lang }: {
   </div>;
 }
 
-export function Pickup({ lang, detail, business = STORE_BUSINESS }: { lang: StoreLang; detail?: boolean; business?: StoreBusiness }) {
+/** Delivery terms (s.14ג(א)(4)): flat fee, method, time and area. Unknown owner details show "not yet confirmed". */
+export function Delivery({ lang, detail, business = STORE_BUSINESS }: { lang: StoreLang; detail?: boolean; business?: StoreBusiness }) {
   const t = storeCopy[lang], b = storeBrandCopy[lang];
-  return <div className="mks-pickup"><StoreIcon name="pin" /><div><strong>{t.pickup}</strong>{detail && <>
-    <p>{t.pickupDetail}</p>
-    <p>{b.pickupAddress}: <bdi>{businessPlaceholder(business.pickup[lang], lang)}</bdi></p>
-    <p>{b.pickupHours}: <bdi>{businessPlaceholder(business.pickup_hours[lang], lang)}</bdi></p>
-  </>}</div></div>;
+  return <div className="mks-delivery"><StoreIcon name="box" /><div><strong>{t.delivery}</strong>
+    <p><StoreBusinessText text={t.deliveryDetail} lang={lang} /></p>
+    {detail && <>
+      <p>{b.deliveryMethod}: <bdi>{businessPlaceholder(business.delivery_method[lang], lang)}</bdi></p>
+      <p>{b.deliveryTime}: <bdi>{businessPlaceholder(business.delivery_time[lang], lang)}</bdi></p>
+      <p>{b.deliveryArea}: <bdi>{businessPlaceholder(business.delivery_area[lang], lang)}</bdi></p>
+    </>}</div></div>;
 }
 
 export function StorePhoto({ src, name, lang }: { src?: string; name: string; lang: StoreLang }) {

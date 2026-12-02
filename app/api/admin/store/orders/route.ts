@@ -8,7 +8,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 const body = z.discriminatedUnion('action', [
   z.object({ action: z.literal('recheck'), id: z.string().uuid() }).strict(),
-  z.object({ action: z.literal('set_status'), id: z.string().uuid(), status: z.enum(['ready', 'collected', 'cancelled']) }).strict(),
+  z.object({ action: z.literal('set_status'), id: z.string().uuid(), status: z.enum(['shipped', 'delivered', 'cancelled']) }).strict(),
 ]);
 
 export async function GET(req: NextRequest) {

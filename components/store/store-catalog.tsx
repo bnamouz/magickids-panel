@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import type { PublicProduct, StoreLang } from '@/lib/store/shared';
 import { storeBrandCopy, storeCategoryLabels, storeCopy } from './store-copy';
-import { Pickup, Price, StoreIcon, StorePhoto, StoreProductWarnings, storeHref } from './store-ui';
+import { Delivery, Price, StoreIcon, StorePhoto, StoreProductWarnings, storeHref } from './store-ui';
 import { readCart, writeCart } from './store-cart-data';
 import { LIMITS, STORE_COLLECTIONS } from '@/lib/store/shared';
 import hero from './mks-hero.webp';
@@ -120,7 +120,7 @@ export function StoreProduct({ product, lang }: { product: PublicProduct; lang: 
         <button className="mks-button" type="button" disabled={!product.in_stock} onClick={() => setFeedback(addProduct(product))}>{product.in_stock ? t.add : t.notAvailable}</button>
         <div role="status" className={feedback ? `mks-notice ${feedback === 'added' ? 'mks-success' : 'mks-caution'}` : 'sr-only'}>{feedback && t[feedback]}</div>
         {feedback === 'added' && <a className="mks-button mks-button-light" href={storeHref('/store/cart', lang)}>{t.openCart}</a>}
-        <Pickup lang={lang} detail />
+        <Delivery lang={lang} detail />
       </section>
     </article>
   </>;

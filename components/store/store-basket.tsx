@@ -1,11 +1,11 @@
 'use client';
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { LIMITS, ORDER_NUMBER_RE, type PublicProduct, type StoreLang } from '@/lib/store/shared';
+import { ADDRESS_LIMITS, DELIVERY_FEE_AGOROT, LIMITS, ORDER_NUMBER_RE, orderTotal, ZIP_RE, type PublicProduct, type StoreLang } from '@/lib/store/shared';
 import { STORE_BUSINESS } from '@/lib/store/business';
 import { submitHostedCheckout } from '@/components/payments/hosted-checkout';
 import { storeCopy, storeDetailsCopy } from './store-copy';
-import { Pickup, Price, Steps, StoreBusinessText, StorePhoto, storeHref } from './store-ui';
+import { Delivery, Price, Steps, StoreBusinessText, StorePhoto, storeHref } from './store-ui';
 import { clearStoreAttempt, readCart, readCartProducts, readStoreAttempt, saveStoreAttempt, storeMobile, validatedBookmark, watchCart, writeCart, type CartLine, type StoreAttempt } from './store-cart-data';
 
 type PricedLine = CartLine & { product?: PublicProduct };
@@ -42,11 +42,13 @@ function useBasket(lang: StoreLang) {
   const pricing = new Map(products?.map(p => [p.id, p]));
   const lines = (cart ?? []).map(item => ({ ...item, product: pricing.get(item.productId) }));
   const soldOut = lines.some(row => !row.product?.in_stock);
-  const total = lines.reduce((sum, row) => sum + row.qty * (row.product?.price_agorot ?? 0), 0);
+  const items = lines.reduce((sum, row) => sum + row.qty * (row.product?.price_agorot ?? 0), 0);
+  // Display and comparison only: the server recomputes products + the flat delivery fee.
+  const total = orderTotal(items);
   const limit = total > LIMITS.maxTotalAgorot;
   return {
     lines, storageError, failed: products === null, loading: cart === null || (!!cart.length && products === undefined),
-    demo: products?.some(p => p.demo) === true, soldOut, total, limit,
+    demo: products?.some(p => p.demo) === true, soldOut, items, total, limit,
     replace(id: string, qty: number | null) {
       if (!cart) return;
       const next = qty === null ? cart.filter(p => p.productId !== id) : cart.map(row => row.productId === id ? { ...row, qty } : row);
@@ -73,7 +75,7 @@ function BasketState({ basket, lang }: { basket: ReturnType<typeof useBasket>; l
   </>;
 }
 
-function Summary({ lang, lines, total, children }: { lang: StoreLang; lines: PricedLine[]; total?: number; children?: React.ReactNode }) {
+function Summary({ lang, lines, items, total, children }: { lang: StoreLang; lines: PricedLine[]; items?: number; total?: number; children?: React.ReactNode }) {
   const t = storeCopy[lang];
   return <aside className="mks-card mks-panel">
     <h2>{t.summary}</h2>
@@ -83,8 +85,12 @@ function Summary({ lang, lines, total, children }: { lang: StoreLang; lines: Pri
         <Price small value={product.price_agorot * qty} lang={lang} />
       </li>)}
     </ul>}
+    {total !== undefined && items !== undefined && <>
+      <div className="mks-order-row"><span>{t.itemsTotal}</span><Price small value={items} lang={lang} total /></div>
+      <div className="mks-order-row"><span>{t.shipping}</span><Price small value={DELIVERY_FEE_AGOROT} lang={lang} total /></div>
+    </>}
     {total !== undefined && <div className="mks-total"><strong>{t.total}</strong><Price value={total} lang={lang} total /></div>}
-    <Pickup lang={lang} detail />
+    <Delivery lang={lang} detail />
     {children}
   </aside>;
 }
@@ -118,11 +124,22 @@ export function StoreCart({ lang }: { lang: StoreLang }) {
           </div>
         </li>)}</ul>
       </section>
-      <Summary lang={lang} lines={basket.lines} total={basket.soldOut ? undefined : basket.total}>
+      <Summary lang={lang} lines={basket.lines} items={basket.soldOut ? undefined : basket.items} total={basket.soldOut ? undefined : basket.total}>
         {canCheckout && <a className="mks-button" href={storeHref('/store/checkout', lang)}>{t.continue}</a>}
       </Summary>
     </div>}
   </>;
+}
+
+const CONTROL = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/;
+/** Same rules as the server (lib/store/input.ts addressSchema); the server validates again. */
+function storeAddress(form: FormData) {
+  const field = (name: string) => String(form.get(name) ?? '').trim();
+  const city = field('city'), street = field('street'), unit = field('unit');
+  const zip = field('zip').replace(/[\u0660-\u0669\u06f0-\u06f9]/g, c => String(c.charCodeAt(0) & 15)).replace(/[\s-]/g, '');
+  const fits = (v: string, [min, max]: readonly [number, number]) => v.length >= min && v.length <= max && !CONTROL.test(v);
+  if (!fits(city, ADDRESS_LIMITS.city) || !fits(street, ADDRESS_LIMITS.street) || !fits(unit, ADDRESS_LIMITS.unit) || (zip && !ZIP_RE.test(zip))) return null;
+  return { city, street, unit, zip };
 }
 
 function existingAttempt() {
@@ -161,7 +178,8 @@ export function StoreCheckout({ lang }: { lang: StoreLang }) {
     if (prior) { setAttempt(prior); return; }
     const form = new FormData(e.currentTarget);
     const phone = storeMobile(form.get('phone'));
-    if (!phone || form.get('agree') !== 'on') { setProblem('invalid'); return; }
+    const address = storeAddress(form);
+    if (!phone || !address || form.get('agree') !== 'on') { setProblem('invalid'); return; }
     const key = crypto.randomUUID();
     if (!saveStoreAttempt({ key })) { setAttempt('blocked'); setStorageError(true); return; }
     submitLock.current = true;
@@ -174,7 +192,7 @@ export function StoreCheckout({ lang }: { lang: StoreLang }) {
         body: JSON.stringify({
           lang, idempotencyKey: key, expectedTotalAgorot: basket.total,
           name: String(form.get('name') ?? '').trim(), phone, email: String(form.get('email') ?? '').trim(),
-          note: String(form.get('note') ?? '').trim(), acceptTerms: true,
+          note: String(form.get('note') ?? '').trim(), address, acceptTerms: true,
           items: basket.lines.map(({ productId, qty }) => ({ productId, qty })),
         }),
       });
@@ -223,6 +241,13 @@ export function StoreCheckout({ lang }: { lang: StoreLang }) {
         <label className="mks-field">{t.name}<input name="name" autoComplete="name" required minLength={2} maxLength={100} /></label>
         <div className="grid gap-1"><label className="mks-field">{t.phone}<input name="phone" type="tel" autoComplete="tel" dir="ltr" required minLength={10} maxLength={20} aria-describedby="mks-phone-help" /></label><p className="text-sm text-slate-700" id="mks-phone-help">{t.phoneHelp}</p></div>
         <label className="mks-field">{t.email}<input name="email" type="email" autoComplete="email" dir="ltr" maxLength={254} /></label>
+        <fieldset className="mks-panel">
+          <legend className="font-bold">{t.addressTitle}</legend>
+          <label className="mks-field">{t.city}<input name="city" dir="auto" autoComplete="address-level2" required minLength={ADDRESS_LIMITS.city[0]} maxLength={ADDRESS_LIMITS.city[1]} /></label>
+          <label className="mks-field">{t.street}<input name="street" dir="auto" autoComplete="address-line1" required minLength={ADDRESS_LIMITS.street[0]} maxLength={ADDRESS_LIMITS.street[1]} /></label>
+          <label className="mks-field">{t.unit}<input name="unit" dir="auto" autoComplete="address-line2" maxLength={ADDRESS_LIMITS.unit[1]} /></label>
+          <label className="mks-field">{t.zip}<input name="zip" dir="ltr" inputMode="numeric" autoComplete="postal-code" maxLength={8} pattern="[0-9٠-٩۰-۹]{7}" /></label>
+        </fieldset>
         <div className="grid gap-1"><label className="mks-field">{t.note}<textarea name="note" dir="auto" rows={2} maxLength={300} aria-describedby="mks-note-help" /></label><p className="text-sm text-slate-700" id="mks-note-help">{t.noteHelp}</p></div>
         <p className="mks-notice"><StoreBusinessText text={t.privacyNotice} lang={lang} /> <a className="mks-link" href={`${storeHref('/store/terms', lang)}#privacy`} target="_blank" rel="noopener noreferrer">{t.privacy}</a></p>
         <label className="mks-check"><input type="checkbox" name="agree" required /><span>{t.consent}</span></label>
@@ -230,7 +255,7 @@ export function StoreCheckout({ lang }: { lang: StoreLang }) {
         <button className="mks-button" disabled={submitting} type="submit">{submitting ? t.paying : t.pay}</button>
         <p className="text-sm text-slate-700">{t.cardNote}</p>
       </form>
-      <Summary lang={lang} lines={basket.lines} total={basket.total} />
+      <Summary lang={lang} lines={basket.lines} items={basket.items} total={basket.total} />
     </div>}
     {problem && problem !== 'checkoutUnknown' && <p className="mks-notice mks-error mt-3" role="alert" ref={notice} tabIndex={-1}>{problem === 'invalid' || problem === 'busy' ? copy[problem] : t[problem]}</p>}
     <a className="mks-link mt-3 inline-flex min-h-11 items-center" href={storeHref('/store/cart', lang)}>{t.openCart}</a>

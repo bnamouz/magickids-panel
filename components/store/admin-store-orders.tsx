@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { formatPrice, ORDER_STATUSES, type OrderPayment, type OrderStatus } from '@/lib/store/shared';
+import { formatPrice, ORDER_STATUSES, type DeliveryAddress, type OrderPayment, type OrderStatus } from '@/lib/store/shared';
 import { AdminField, AdminNotice, AdminStoreHeading, adminButton, adminInput, adminSecondary, adminStoreApi, jsonWrite } from './admin-store-ui';
 
 type ListOrder = {
@@ -10,7 +10,8 @@ type ListOrder = {
   review_reason: string | null; open_cancel_requests: number;
 };
 type DetailOrder = ListOrder & {
-  email: string | null; note: string | null; reference?: string | null; cashier_id?: string | null; extra_cashiers?: string[];
+  email: string | null; note: string | null; items_agorot: number; shipping_agorot: number; address: DeliveryAddress | null;
+  shipped_at?: string | null; delivered_at?: string | null; reference?: string | null; cashier_id?: string | null; extra_cashiers?: string[];
   items: { product_id: string; name: string; qty: number; unit_agorot: number; line_agorot: number }[];
 };
 type CancelRequest = {
@@ -18,18 +19,18 @@ type CancelRequest = {
   matched_order_id: string | null; created_at: string; resolved_at: string | null; resolved_note: string | null;
 };
 type Detail = { order: DetailOrder; cancelRequests: CancelRequest[] };
-type Action = 'ready' | 'collected' | 'cancelled';
+type Action = 'shipped' | 'delivered' | 'cancelled';
 const labels: Record<OrderStatus, string> = {
   awaiting_payment: 'ממתינה לתשלום', paid: 'שולמה', review: 'בבדיקה', cancelled: 'בוטלה',
-  ready: 'מוכנה לאיסוף', collected: 'נאספה', expired: 'פג תוקף',
+  shipped: 'נשלחה', delivered: 'נמסרה', expired: 'פג תוקף',
 };
 const paymentLabels = { pending: 'ממתין לאימות', paid: 'אומת', failed: 'לא הושלם', review: 'בבדיקה' };
-const actions: Record<Action, string> = { ready: 'סימון כמוכנה לאיסוף', collected: 'סימון כנאספה', cancelled: 'ביטול הזמנה' };
+const actions: Record<Action, string> = { shipped: 'סימון כנשלחה', delivered: 'סימון כנמסרה', cancelled: 'ביטול הזמנה' };
 const date = (ts: string | null) => ts ? new Intl.DateTimeFormat('he-IL', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Jerusalem' }).format(new Date(ts)) : 'לא זמין';
 const money = (agorot: number) => <><bdi dir="ltr">{formatPrice(agorot)}</bdi> <span className="text-sm text-slate-700">כולל מע״מ</span></>;
 
 function Status({ status }: { status: OrderStatus }) {
-  const color = ['paid', 'ready', 'collected'].includes(status) ? 'bg-emerald-50 text-emerald-950'
+  const color = ['paid', 'shipped', 'delivered'].includes(status) ? 'bg-emerald-50 text-emerald-950'
     : ['awaiting_payment', 'review'].includes(status) ? 'bg-amber-50 text-amber-950' : 'bg-slate-200 text-slate-900';
   return <span className={`rounded-full px-2.5 py-1 text-sm font-bold ${color}`}>{labels[status]}</span>;
 }
@@ -71,9 +72,9 @@ function OrderDetail({ id, changed, revision: listRevision, onClose }: { id: str
   }
   const order = detail?.order;
   const allowed: Action[] = order ? [
-    ...(['paid', 'review'].includes(order.status) ? ['ready'] as const : []),
-    ...(order.status === 'ready' ? ['collected'] as const : []),
-    ...(['awaiting_payment', 'paid', 'review', 'ready'].includes(order.status) ? ['cancelled'] as const : []),
+    ...(['paid', 'review'].includes(order.status) ? ['shipped'] as const : []),
+    ...(order.status === 'shipped' ? ['delivered'] as const : []),
+    ...(['awaiting_payment', 'paid', 'review', 'shipped'].includes(order.status) ? ['cancelled'] as const : []),
   ] : [];
   return <section className="card min-w-0 space-y-4 [overflow-wrap:anywhere]" aria-labelledby="mks-admin-order-detail">
     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -97,11 +98,18 @@ function OrderDetail({ id, changed, revision: listRevision, onClose }: { id: str
         {!!order.extra_cashiers?.length && <div className="col-span-2"><dt className="font-semibold">מזהי קופה נוספים ב־UPAY לבדיקה</dt>
           <dd><ul className="flex flex-wrap gap-x-3 gap-y-1">{Array.from(new Set(order.extra_cashiers)).map(id => <li key={id}><bdi dir="ltr">{id}</bdi></li>)}</ul></dd>
         </div>}
-        {order.note && <div className="col-span-2"><dt className="font-semibold">הערה</dt><dd className="whitespace-pre-line">{order.note}</dd></div>}
+        <div className="col-span-2"><dt className="font-semibold">כתובת למשלוח</dt><dd>{order.address ? <>
+          <bdi>{order.address.street}</bdi>{order.address.unit && <>, <bdi>{order.address.unit}</bdi></>}, <bdi>{order.address.city}</bdi>
+          {order.address.zip && <> <bdi dir="ltr">{order.address.zip}</bdi></>}</> : 'לא זמין'}</dd></div>
+        {order.shipped_at && <div><dt className="font-semibold">נשלחה</dt><dd>{date(order.shipped_at)}</dd></div>}
+        {order.delivered_at && <div><dt className="font-semibold">נמסרה</dt><dd>{date(order.delivered_at)}</dd></div>}
+        {order.note && <div className="col-span-2"><dt className="font-semibold">הערה לשליח</dt><dd className="whitespace-pre-line">{order.note}</dd></div>}
         {order.review_reason && <div className="col-span-2"><dt className="font-semibold">סיבת בדיקה</dt><dd><bdi>{order.review_reason}</bdi></dd></div>}
       </dl>
       <div><h3 className="font-bold">פריטים בעת ההזמנה</h3>
         <ul className="divide-y divide-slate-200">{order.items.map((item, i) => <li key={`${item.product_id}-${i}`} className="flex flex-wrap items-center justify-between gap-2 py-2"><span>{item.name} <bdi dir="ltr">×{item.qty}</bdi></span><span>{money(item.line_agorot)}</span></li>)}</ul>
+        <p className="flex flex-wrap justify-between gap-2 border-t border-slate-200 pt-2"><span>סה״כ מוצרים</span><span>{money(order.items_agorot)}</span></p>
+        <p className="flex flex-wrap justify-between gap-2"><span>משלוח</span><span>{money(order.shipping_agorot)}</span></p>
         <p className="border-t border-slate-200 pt-2 font-bold">סה״כ: {money(order.total_agorot)}</p>
       </div>
       {!!detail?.cancelRequests.length && <div><h3 className="font-bold">בקשות ביטול להזמנה</h3>

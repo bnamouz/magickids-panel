@@ -6,13 +6,14 @@ import { formatPrice } from './shared';
 /** DRAFT wording — requires owner approval before STORE_ORDER_WHATSAPP_ENABLED is turned on. */
 export function storePaidMessage(o: { number: string; total_agorot: number; language: 'he' | 'ar' | 'en' }) {
   const total = formatPrice(o.total_agorot, o.language);
-  if (o.language === 'ar') return `شكرًا! وصلنا الدفع للطلب ${o.number} (${total} شامل ض.ق.م). رح نبعتلكم رسالة لما يكون الطلب جاهز للاستلام من المعهد في شفاعمرو.`;
-  if (o.language === 'en') return `Thank you. We received the payment for order ${o.number} (${total} incl. VAT). We will message you when it is ready for pickup at the institute in Shefa-'Amr.`;
-  return `תודה! התשלום על הזמנה ${o.number} (${total} כולל מע״מ) התקבל. נעדכן בהודעה כשההזמנה תהיה מוכנה לאיסוף מהמכון בשפרעם.`;
+  // Delivery only: no promised date (the delivery time is an owner detail shown in the order document).
+  if (o.language === 'ar') return `شكرًا! وصلنا الدفع للطلب ${o.number} (${total} شامل ض.ق.م والتوصيل). رح نبعتلكم رسالة لما نشحن الطلب.`;
+  if (o.language === 'en') return `Thank you. We received the payment for order ${o.number} (${total} incl. VAT and delivery). We will let you know when the order is shipped.`;
+  return `תודה! התשלום על הזמנה ${o.number} (${total} כולל מע״מ ומשלוח) התקבל. נעדכן כשההזמנה תישלח.`;
 }
 
 /**
- * Off by default. One send per order (notifyOnce key + notified_at). Only for paid/ready orders; never for
+ * Off by default. One send per order (notifyOnce key + notified_at). Only for paid/shipped orders; never for
  * review/cancelled, never once the queue closed it (notify_skipped) or after 5 attempts. Every call claims an
  * attempt (compare-and-set on notify_attempts) unless the caller already did (`claimed`), so the direct path after
  * settlement (IPN/return, also on replays) shares the same counter and 15 min x attempts backoff as the cron retry.
@@ -22,7 +23,7 @@ export async function notifyStorePaid(orderId: string, opts: { claimed?: boolean
   const db = getSupabaseAdmin(), now = opts.now ?? new Date();
   const { data: o, error } = await db.from('store_orders')
     .select('id,number,total_agorot,language,phone,status,notified_at,notify_skipped,notify_attempts,notify_last_at').eq('id', orderId).maybeSingle();
-  if (error || !o || !['paid', 'ready'].includes(o.status) || o.notified_at || o.notify_skipped || !o.phone) return 'skipped';
+  if (error || !o || !['paid', 'shipped'].includes(o.status) || o.notified_at || o.notify_skipped || !o.phone) return 'skipped';
   if (!opts.claimed) {
     if (o.notify_attempts >= NOTIFY_MAX) return 'skipped';
     if (o.notify_last_at && Date.parse(o.notify_last_at) > now.getTime() - NOTIFY_BACKOFF_MS * o.notify_attempts) return 'skipped';

@@ -1,7 +1,7 @@
-import type { BusinessField, StoreBusiness } from './shared';
+import { DELIVERY_FEE_AGOROT, formatPrice, type BusinessField, type StoreBusiness } from './shared';
 
-/** The single source for business and pickup details on every store page and the order details document.
- *  TODO-OWNER fields are unknown facts: do not invent them. Do not use the pediatric clinic address for pickup. */
+/** The single source for business and delivery details on every store page and the order details document.
+ *  TODO-OWNER fields are unknown facts: do not invent them. The store is delivery only. */
 const known = (value: string): BusinessField => ({ value, todo: false });
 const todo = (hint: string): BusinessField => ({ value: `TODO-OWNER: ${hint}`, todo: true });
 
@@ -15,8 +15,12 @@ export const STORE_BUSINESS: StoreBusiness = {
   phone: known('04-376-7285'),
   whatsapp: known('054-402-0043'),
   email: known('magickids@magickidsinstitute.com'),
-  pickup: { he: known('דאהר עומר אלזידאני 9, שפרעם'), ar: known('شارع ظاهر عمر الزيداني 9، شفاعمرو'), en: known('9 Daher Omar Al-Zaydani St., Shefa-Amr') },
-  pickup_hours: { he: todo('שעות איסוף'), ar: todo('ساعات الاستلام'), en: todo('Pickup hours') },
+  // Owner decision (3.12.2026): delivery only, flat fee per order incl. VAT, no free-shipping threshold.
+  delivery_fee: known(formatPrice(DELIVERY_FEE_AGOROT)),
+  // Required by s.14ג(א)(4) (time and manner of supply). Unknown until the owner provides them: the store stays closed.
+  delivery_method: { he: todo('דרך ההספקה (שליח עד הבית / דואר / אחר)'), ar: todo('طريقة التوصيل (مندوب حتى البيت / بريد / غير ذلك)'), en: todo('Delivery method (courier to the door / post / other)') },
+  delivery_time: { he: todo('מועד ההספקה בימי עסקים'), ar: todo('موعد التوصيل بأيام العمل'), en: todo('Delivery time in business days') },
+  delivery_area: { he: todo('אזור המשלוחים'), ar: todo('منطقة التوصيل'), en: todo('Delivery area') },
   // Tax invoices/receipts are issued by the institute's company from its own invoicing account, not by UPAY.
   receipt: { he: known('מופקת על ידי המכון'), ar: known('تصدر عن المعهد'), en: known('issued by the institute') },
   terms_approved: todo('אישור הבעלים לנוסח התקנון ומדיניות הביטול (גרסה/תאריך)'),
