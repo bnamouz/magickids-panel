@@ -324,7 +324,11 @@ async function startCard(requestId: string, want: 'full' | 'deposit' | 'balance'
   // If the plan changed meanwhile (cash chosen or recorded, cancelled, released), the new checkout is closed unused.
   const bound = await db().rpc('bind_treatment_plan_link', { p_id: requestId, p_link: link.id, p_kind: want, p_version: plan.token_version });
   if (bound.error) throw new Error('unavailable');
-  if (bound.data !== 'bound') return { state: 'closed' as const };
+  if (bound.data !== 'bound') {
+    // Refused because a first payment was verified in the meantime: confirm by card instead of a second checkout.
+    const state = plan.status === 'awaiting' ? await reconcilePlan(requestId).catch(() => null) : null;
+    return { state: state === 'confirmed' || state === 'already' ? 'settled' as const : 'closed' as const };
+  }
   const checkout = await linkCheckout(link, baseUrl);
   if (!checkout) return { state: 'closed' as const };
   return { state: 'checkout' as const, checkout, link: { id: link.id, generation: link.generation } };

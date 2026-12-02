@@ -605,6 +605,14 @@ test('verified card money is never released or overridden: the appointment is co
   assert.equal((await one("select public.confirm_treatment_plan($1,'cash',null,null) v", [b.id])).v, 'paid');
   assert.equal(await ps.staffConfirm(b.id, THERAPIST, randomUUID()), 'already');
   p = await plan(b.id); assert.equal(p.status, 'confirmed'); assert.equal(p.method, 'card'); assert.equal(p.confirmed_by, null);
+  // A second checkout cannot be tied to a plan whose first payment was just verified.
+  const d = await settledOnly(), second = randomUUID();
+  await pg.query("insert into payment_links(id,category,name,child_name,phone,language,amount_agorot,token_hash,idempotency_key,expires_at) select $1,category,name,child_name,phone,language,amount_agorot,md5(random()::text)||md5(random()::text),gen_random_uuid(),now()+interval '30 minutes' from payment_links limit 1", [second]);
+  assert.equal((await one('select public.bind_treatment_plan_link($1,$2,$3,$4) v', [d.id, second, 'full', (await plan(d.id)).token_version])).v, 'closed');
+  assert.ok((await one('select revoked_at from payment_links where id=$1', [second])).revoked_at); assert.equal((await links(d.id)).length, 1);
+  await pg.query("update treatment_payment_plans set checkout_started_at=now()-interval '1 minute' where request_id=$1", [d.id]);
+  const twice = await ps.parentAct(d.id, d.token, { action: 'card', share: 'full' }, 'https://app.test');
+  assert.equal(twice.checkout, null); assert.equal(twice.error, null); assert.equal(twice.view.state, 'confirmed'); assert.equal((await links(d.id)).length, 1);
   // And the database never confirms by card without verified money.
   const c = await held();
   assert.equal((await one("select public.confirm_treatment_plan($1,'card','deposit',null) v", [c.id])).v, 'unpaid');

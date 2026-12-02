@@ -237,7 +237,9 @@ begin
  select * into p from public.treatment_payment_plans where request_id=p_id for update;
  ok:=found and r.id is not null and p.token_version=p_version and (
   (p_kind in ('full','deposit') and p.status='awaiting' and r.status='scheduled'
-   and least(p.hold_expires_at,r.scheduled_at-interval '1 hour')>now())
+   and least(p.hold_expires_at,r.scheduled_at-interval '1 hour')>now()
+   -- A first payment that was verified a moment ago is about to confirm the plan: no second checkout.
+   and public.treatment_plan_paid(p_id,p.token_version)=0)
   or (p_kind='balance' and p.status='confirmed' and p.method='card' and r.completed_at is not null and p.cash_received_at is null
    and public.treatment_plan_paid(p_id,p.token_version)<p.price_agorot));
  if not coalesce(ok,false) then
