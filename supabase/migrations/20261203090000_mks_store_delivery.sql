@@ -60,7 +60,9 @@ begin
       or coalesce(e->>'productId','') !~ '^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$'
   ) then raise exception 'store_invalid'; end if;
   -- Address: required city and street (the server already trimmed and filtered control/BIDI characters).
-  if coalesce(btrim(p_city),'') = '' or coalesce(btrim(p_street),'') = ''
+  if length(btrim(coalesce(p_city,''))) not between 2 and 60
+    or length(btrim(coalesce(p_street,''))) not between 2 and 100
+    or length(btrim(coalesce(p_unit,''))) > 60
     or coalesce(p_city,'') ~ '[[:cntrl:]]' or coalesce(p_street,'') ~ '[[:cntrl:]]' or coalesce(p_unit,'') ~ '[[:cntrl:]]'
     or (nullif(p_zip,'') is not null and p_zip !~ '^[0-9]{7}$') then
     raise exception 'store_invalid';

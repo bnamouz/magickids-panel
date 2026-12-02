@@ -537,13 +537,21 @@ test('direct confirmation after settlement shares the cap, backoff and closure w
 
 test('checkout RPC: address is required and validated; the fee is computed on the server', async () => {
   const p = await product({ price: 4990 });
-  for (const address of [{ city: '' }, { street: ' ' }, { city: null }, { zip: '123' }, { zip: '12345678' }, { street: 'רחוב\u0007' }, { city: 'x'.repeat(61) }])
-    await assert.rejects(checkout([{ productId: p.id, qty: 1 }], 4990, { address }), /store_invalid|check constraint/, JSON.stringify(address));
+  for (const address of [
+    { city: '' }, { city: ' א ' }, { city: null }, { city: ` ${'x'.repeat(61)} ` },
+    { street: ' ' }, { street: ' א ' }, { street: ` ${'x'.repeat(101)} ` },
+    { unit: ` ${'x'.repeat(61)} ` }, { zip: '123' }, { zip: '12345678' }, { street: 'רחוב\u0007' },
+  ]) await assert.rejects(checkout([{ productId: p.id, qty: 1 }], 4990, { address }), { message: 'store_invalid', code: 'P0001' }, JSON.stringify(address));
   const r = await checkout([{ productId: p.id, qty: 1 }], 4990, { address: { city: '  חיפה ', street: 'הגפן 3', unit: '', zip: '' } });
   const o = await order(r.id);
   assert.deepEqual([o.ship_city, o.ship_street, o.ship_unit, o.ship_zip, o.total_agorot], ['חיפה', 'הגפן 3', null, null, 6990]);
   const items = await one('select sum(line_agorot)::int as s from store_order_items where order_id=$1', [r.id]);
   assert.equal(items.s + o.shipping_agorot, o.total_agorot, 'total = items + delivery');
+  const limits = { city: 'x'.repeat(60), street: 'y'.repeat(100), unit: 'z'.repeat(60) };
+  const padded = Object.fromEntries(Object.entries(limits).map(([field, value]) => [field, ` ${value} `]));
+  const atLimit = await checkout([{ productId: p.id, qty: 1 }], 4990, { address: padded });
+  const saved = await order(atLimit.id);
+  assert.deepEqual([saved.ship_city, saved.ship_street, saved.ship_unit], [limits.city, limits.street, limits.unit]);
 });
 
 test('checkout API: address schema (zod), BIDI/control filter, expected total includes delivery', async () => {
