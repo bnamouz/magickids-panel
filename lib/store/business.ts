@@ -17,10 +17,11 @@ export const STORE_BUSINESS: StoreBusiness = {
   email: known('magickids@magickidsinstitute.com'),
   // Owner decision (3.12.2026): delivery only, flat fee per order incl. VAT, no free-shipping threshold.
   delivery_fee: known(formatPrice(DELIVERY_FEE_AGOROT)),
-  // Required by s.14ג(א)(4) (time and manner of supply). Unknown until the owner provides them: the store stays closed.
-  delivery_method: { he: todo('דרך ההספקה (שליח עד הבית / דואר / אחר)'), ar: todo('طريقة التوصيل (مندوب حتى البيت / بريد / غير ذلك)'), en: todo('Delivery method (courier to the door / post / other)') },
-  delivery_time: { he: todo('מועד ההספקה בימי עסקים'), ar: todo('موعد التوصيل بأيام العمل'), en: todo('Delivery time in business days') },
-  delivery_area: { he: todo('אזור המשלוחים'), ar: todo('منطقة التوصيل'), en: todo('Delivery area') },
+  // Required by s.14ג(א)(4) (time and manner of supply). Owner decision (3.12.2026): courier to the door,
+  // up to 7 business days, northern Israel only.
+  delivery_method: { he: known('שליח עד הבית'), ar: known('مندوب توصيل حتى البيت'), en: known('Courier to your door') },
+  delivery_time: { he: known('עד 7 ימי עסקים מיום התשלום'), ar: known('حتى 7 أيام عمل من يوم الدفع'), en: known('Up to 7 business days from the payment date') },
+  delivery_area: { he: known('צפון הארץ בלבד (חיפה, הגליל והעמקים)'), ar: known('شمال البلاد فقط (حيفا، الجليل ومنطقة المروج)'), en: known('Northern Israel only (Haifa, the Galilee and the valleys)') },
   // Tax invoices/receipts are issued by the institute's company from its own invoicing account, not by UPAY.
   receipt: { he: known('מופקת על ידי המכון'), ar: known('تصدر عن المعهد'), en: known('issued by the institute') },
   terms_approved: todo('אישור הבעלים לנוסח התקנון ומדיניות הביטול (גרסה/תאריך)'),

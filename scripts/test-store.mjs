@@ -379,10 +379,12 @@ test('import validation: bad records abort the whole run; under-3 mirror matches
 test('store cannot be enabled while business or delivery details are TODO-OWNER', () => {
   const business = load('lib/store/business.ts', { './shared': shared });
   const missing = business.missingBusinessFields();
-  // Owner supplied identity, address, email, receipt and the delivery fee; delivery method/time/area (s.14ג(א)(4))
-  // and terms approval still gate opening.
-  assert.deepEqual(missing, ['delivery_method.he', 'delivery_method.ar', 'delivery_method.en', 'delivery_time.he', 'delivery_time.ar', 'delivery_time.en',
-    'delivery_area.he', 'delivery_area.ar', 'delivery_area.en', 'terms_approved']);
+  // Owner supplied identity, address, email, receipt, the delivery fee and delivery method/time/area (s.14ג(א)(4));
+  // terms approval still gates opening.
+  assert.deepEqual(missing, ['terms_approved']);
+  for (const k of ['delivery_method', 'delivery_time', 'delivery_area']) for (const l of ['he', 'ar', 'en'])
+    assert.equal(business.STORE_BUSINESS[k][l].todo, false, `${k}.${l}`);
+  assert.match(business.STORE_BUSINESS.delivery_time.he.value, /7 ימי עסקים/);
   assert.deepEqual(business.STORE_BUSINESS.delivery_fee, { value: '₪20', todo: false });
   assert.ok(!('pickup' in business.STORE_BUSINESS) && !('pickup_hours' in business.STORE_BUSINESS));
   assert.match(business.STORE_BUSINESS.business_number.value, /^\d{9}$/);

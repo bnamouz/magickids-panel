@@ -28,6 +28,7 @@ export const storeTerms = {
         "lines": [
           "ההזמנות נשלחות במשלוח בלבד, לכתובת שמסרתם בהזמנה.",
           "דרך ההספקה: {delivery_method}. מועד ההספקה: {delivery_time}. אזור המשלוחים: {delivery_area}.",
+          "אם הכתובת שמסרתם נמצאת מחוץ לאזור המשלוחים, המכון יבטל את ההזמנה ויחזיר את מלוא הסכום ששולם.",
           "דמי משלוח: {delivery_fee} להזמנה, כולל מע״מ. הסכום לתשלום שמוצג לפני התשלום ובמסמך פרטי העסקה הוא המחיר הכולל, כולל דמי המשלוח."
         ]
       },
@@ -91,6 +92,7 @@ export const storeTerms = {
         "lines": [
           "تُرسَل الطلبات بالتوصيل فقط، إلى العنوان الذي أدخلتموه في الطلب.",
           "طريقة التوصيل: {delivery_method}. موعد التوصيل: {delivery_time}. منطقة التوصيل: {delivery_area}.",
+          "إذا كان العنوان الذي أدخلتموه خارج منطقة التوصيل، يلغي المعهد الطلب ويعيد المبلغ المدفوع كاملًا.",
           "رسوم التوصيل: {delivery_fee} للطلب، شاملة ضريبة القيمة المضافة. المبلغ المعروض للدفع قبل الدفع وفي وثيقة تفاصيل المعاملة هو السعر الإجمالي، شاملًا رسوم التوصيل."
         ]
       },
@@ -154,6 +156,7 @@ export const storeTerms = {
         "lines": [
           "Orders are sent by delivery only, to the address you enter in the order.",
           "Delivery method: {delivery_method}. Delivery time: {delivery_time}. Delivery area: {delivery_area}.",
+          "If the address you enter is outside the delivery area, the institute cancels the order and refunds the full amount paid.",
           "Delivery fee: {delivery_fee} per order, including VAT. The amount shown before payment and in the transaction details document is the full price, including the delivery fee."
         ]
       },
