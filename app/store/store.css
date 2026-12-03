@@ -36,6 +36,9 @@
 .mks .mks-section-head{display:flex;align-items:center;justify-content:space-between;gap:.6rem;flex-wrap:wrap;margin-block:1.5rem .75rem}
 .mks .mks-filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.6rem;margin-bottom:1rem}
 .mks .mks-filters .mks-search{grid-column:1/-1}
+.mks .mks-category-note{margin-bottom:1rem}
+.mks .mks-category-note h3{font-size:1.05rem;font-weight:800;margin-bottom:.2rem}
+.mks .mks-category-note p{line-height:1.7;color:var(--mks-muted);max-width:75ch;font-size:.93rem}
 .mks .mks-filter{border:1px solid #9ab8ca;background:#fff;color:var(--mks-ink);border-radius:.6rem;min-height:44px;padding:.35rem .65rem;font-weight:700;font-size:.84rem;max-width:100%}
 .mks .mks-filter[aria-pressed=true]{color:#fff;background:var(--mks-accent);border-color:var(--mks-accent)}
 .mks .mks-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem}

@@ -174,12 +174,28 @@ export const storeCategoryLabels: Record<string, { ar: string; en: string }> = {
   'משחקי קופסה ומשפחה': { ar: 'ألعاب لوحية وعائلية', en: 'Board and family games' },
   'משחקי קלפים': { ar: 'ألعاب البطاقات', en: 'Card games' },
   'משטחי משחק ואוניברסיטאות': { ar: 'حصائر وأقواس لعب للرضّع', en: 'Play mats and baby gyms' },
+  'פאזלים 24 חלקים': { ar: 'بازل 24 قطعة', en: '24-piece puzzles' },
+  'פאזלים 48 חלקים': { ar: 'بازل 48 قطعة', en: '48-piece puzzles' },
   'ספרי בד ואמבט': { ar: 'كتب قماشية وكتب للاستحمام', en: 'Cloth and bath books' },
   'צעצועי אמבט': { ar: 'ألعاب الاستحمام', en: 'Bath toys' },
   'צעצועי פעילות וצלילים': { ar: 'ألعاب نشاط وأصوات', en: 'Activity and sound toys' },
   'רעשנים ונשכנים': { ar: 'خشخيشات وعضّاضات', en: 'Rattles and teethers' },
   'שפה ואותיות': { ar: 'اللغة والحروف', en: 'Language and letters' },
   'תנועה וזחילה': { ar: 'الحركة والزحف', en: 'Movement and crawling' },
+};
+
+// Short text shown under the filters when a category is selected. Facts only, as marked on the packs.
+export const storeCategoryDescriptions: Record<string, { he: string; ar: string; en: string }> = {
+  'פאזלים 24 חלקים': {
+    he: 'פאזלי עץ עם 24 חלקים שמרכיבים בתוך מסגרת עץ. לפי הסימון על האריזה: מגיל שנתיים ומעלה.',
+    ar: 'بازل خشبي من 24 قطعة تُركَّب داخل إطار خشبي. بحسب العلامة على العبوة: من عمر سنتين فما فوق.',
+    en: 'Wooden puzzles with 24 pieces that fit inside a wooden frame. Age marking on the pack: ages 2 and up.',
+  },
+  'פאזלים 48 חלקים': {
+    he: 'פאזלי עץ עם 48 חלקים שמרכיבים בתוך מסגרת עץ. לפי הסימון על האריזה: מגיל 3 ומעלה.',
+    ar: 'بازل خشبي من 48 قطعة تُركَّب داخل إطار خشبي. بحسب العلامة على العبوة: من عمر 3 سنوات فما فوق.',
+    en: 'Wooden puzzles with 48 pieces that fit inside a wooden frame. Age marking on the pack: ages 3 and up.',
+  },
 };
 
 export const storeBrandCopy = {
