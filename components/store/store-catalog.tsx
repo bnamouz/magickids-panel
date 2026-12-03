@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import type { PublicProduct, StoreLang } from '@/lib/store/shared';
-import { storeBrandCopy, storeCategoryLabels, storeCopy } from './store-copy';
+import { storeBrandCopy, storeCategoryDescriptions, storeCategoryLabels, storeCopy } from './store-copy';
 import { Delivery, Price, StoreIcon, StorePhoto, StoreProductWarnings, storeHref } from './store-ui';
 import { readCart, writeCart } from './store-cart-data';
 import { LIMITS, STORE_COLLECTIONS } from '@/lib/store/shared';
@@ -33,6 +33,7 @@ export function StoreCatalog({ products, lang }: { products: PublicProduct[]; la
   const [feedback, setFeedback] = useState<{ key: 'added' | 'limit' | 'storageBlocked'; name: string; n: number }>();
   const categories = Array.from(new Set(products.filter(p => !collection || p.collection === collection).flatMap(p => p.category ? [p.category] : [])))
     .sort((a, c) => categoryLabel(a, lang).localeCompare(categoryLabel(c, lang), lang));
+  const categoryDescription = category ? storeCategoryDescriptions[category]?.[lang] : undefined;
   const normalized = query.trim().toLocaleLowerCase(lang);
   const shown = products.filter(p =>
     (!category || p.category === category) &&
@@ -67,6 +68,7 @@ export function StoreCatalog({ products, lang }: { products: PublicProduct[]; la
         </select></label>
         {!!(query || collection || age || category) && <button type="button" className="mks-filter w-fit self-end" onClick={() => { setQuery(''); setCollection(''); setAge(''); setCategory(''); }}>{b.reset}</button>}
       </div>
+      {categoryDescription && <div className="mks-category-note"><h3>{categoryLabel(category, lang)}</h3><p>{categoryDescription}</p></div>}
       <p className={shown.length ? 'mb-2 text-sm font-semibold' : 'mks-notice'} role="status">{shown.length ? `${t.products}: ${shown.length}` : t.emptyProducts}</p>
       <div role="status" className={feedback ? 'mks-notice mb-2' : 'sr-only'}>{feedback && <span key={feedback.n}>{t[feedback.key]} {feedback.key === 'added' && <bdi>{feedback.name}</bdi>}</span>}</div>
       {!!shown.length && <ul className="mks-grid">{shown.map(p => <li className="mks-tile" key={p.id}>
