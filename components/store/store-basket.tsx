@@ -244,7 +244,8 @@ export function StoreCheckout({ lang }: { lang: StoreLang }) {
         <label className="mks-field">{t.email}<input name="email" type="email" autoComplete="email" dir="ltr" maxLength={254} /></label>
         <fieldset className="mks-panel">
           <legend className="font-bold">{t.addressTitle}</legend>
-          <label className="mks-field">{t.city}<input name="city" dir="auto" autoComplete="address-level2" required minLength={ADDRESS_LIMITS.city[0]} maxLength={ADDRESS_LIMITS.city[1]} /></label>
+          <p className="text-sm text-slate-700" id="mks-area-help"><StoreBusinessText text={t.areaNote} lang={lang} /></p>
+          <label className="mks-field">{t.city}<input name="city" dir="auto" autoComplete="address-level2" aria-describedby="mks-area-help" required minLength={ADDRESS_LIMITS.city[0]} maxLength={ADDRESS_LIMITS.city[1]} /></label>
           <label className="mks-field">{t.street}<input name="street" dir="auto" autoComplete="street-address" required minLength={ADDRESS_LIMITS.street[0]} maxLength={ADDRESS_LIMITS.street[1]} /></label>
           <label className="mks-field">{t.unit}<input name="unit" dir="auto" autoComplete="address-line2" maxLength={ADDRESS_LIMITS.unit[1]} /></label>
           <label className="mks-field">{t.zip}<input name="zip" dir="ltr" inputMode="numeric" autoComplete="postal-code" maxLength={12} /></label>

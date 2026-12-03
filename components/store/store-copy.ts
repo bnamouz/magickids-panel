@@ -33,7 +33,7 @@ export const storeCopy = {
     consentLink: "לקריאת התקנון",
     cardNote: "פרטי הכרטיס מוזנים בטופס של UPAY ואינם נשמרים במכון. התשלום בתשלום אחד.",
     cancelPhone: "הטלפון שנמסר בהזמנה",
-    shipping: "דמי משלוח", itemsTotal: "סכום המוצרים", addressTitle: "כתובת למשלוח", city: "עיר / יישוב", street: "רחוב ומספר בית", unit: "דירה, קומה, כניסה (לא חובה)", zip: "מיקוד (לא חובה)",
+    shipping: "דמי משלוח", itemsTotal: "סכום המוצרים", addressTitle: "כתובת למשלוח", areaNote: "אזור המשלוחים: {delivery_area}. אם הכתובת מחוץ לאזור, ההזמנה תבוטל והתשלום יוחזר במלואו.", city: "עיר / יישוב", street: "רחוב ומספר בית", unit: "דירה, קומה, כניסה (לא חובה)", zip: "מיקוד (לא חובה)",
     reasonHelp: "אם יש פגם במוצר או שהוא אינו תואם את התיאור, ציינו זאת. במקרה כזה לא נגבים דמי ביטול.",
     errors: {"name":"הזינו שם מלא.","phone":"הזינו מספר נייד ישראלי תקין, למשל 050-1234567.","email":"כתובת הדוא״ל אינה תקינה.","consent":"כדי להמשיך יש לסמן שקראתם את התקנון ואת מדיניות הביטולים ושאתם מסכימים להם.","quantity":"הכמות לכל מוצר היא בין 1 ל־10.","lines":"אפשר להזמין עד 20 מוצרים שונים בהזמנה אחת.","total":"הסכום הכולל עולה על 5,000 ₪. הקטינו את ההזמנה כדי להמשיך.","rateLimited":"נשלחו יותר מדי בקשות. נסו שוב בעוד כמה דקות.","unavailable":"החנות אינה זמינה כרגע. לשאלות פנו למכון.","address":"הזינו עיר ורחוב עם מספר בית. אם מזינים מיקוד, עליו להיות בן 7 ספרות."},
     states: {
@@ -78,7 +78,7 @@ export const storeCopy = {
     consentLink: "لقراءة الشروط",
     cardNote: "تُدخَل بيانات البطاقة في نموذج UPAY ولا تُحفظ في المعهد. الدفع دفعة واحدة.",
     cancelPhone: "رقم الهاتف الذي أُدخل في الطلب",
-    shipping: "رسوم التوصيل", itemsTotal: "مجموع أسعار المنتجات", addressTitle: "عنوان التوصيل", city: "المدينة / البلدة", street: "الشارع ورقم البيت", unit: "الشقة، الطابق، المدخل (اختياري)", zip: "الرمز البريدي (اختياري)",
+    shipping: "رسوم التوصيل", itemsTotal: "مجموع أسعار المنتجات", addressTitle: "عنوان التوصيل", areaNote: "منطقة التوصيل: {delivery_area}. إذا كان العنوان خارج المنطقة، يُلغى الطلب ويُعاد المبلغ كاملًا.", city: "المدينة / البلدة", street: "الشارع ورقم البيت", unit: "الشقة، الطابق، المدخل (اختياري)", zip: "الرمز البريدي (اختياري)",
     reasonHelp: "إذا كان في المنتج عيب أو لا يطابق الوصف، اذكروا ذلك. في هذه الحالة لا تُحصَّل رسوم إلغاء.",
     errors: {"name":"أدخلوا الاسم الكامل.","phone":"أدخلوا رقم جوال إسرائيليًا صحيحًا، مثل 050-1234567.","email":"عنوان البريد الإلكتروني غير صحيح.","consent":"للمتابعة، أشيروا إلى أنكم قرأتم الشروط وسياسة الإلغاء وتوافقون عليها.","quantity":"الكمية لكل منتج بين 1 و10.","lines":"يمكن طلب حتى 20 منتجًا مختلفًا في طلب واحد.","total":"المبلغ الإجمالي يتجاوز 5,000 ₪. قلّلوا الطلب للمتابعة.","rateLimited":"أُرسل عدد كبير من الطلبات. حاولوا مجددًا بعد بضع دقائق.","unavailable":"المتجر غير متاح حاليًا. للاستفسار تواصلوا مع المعهد.","address":"أدخلوا المدينة والشارع مع رقم البيت. إن أدخلتم الرمز البريدي، فيجب أن يتكوّن من 7 أرقام."},
     states: {
@@ -123,7 +123,7 @@ export const storeCopy = {
     consentLink: "Read the terms",
     cardNote: "Card details are entered on the UPAY form and are not stored by the institute. Payment is in a single installment.",
     cancelPhone: "Phone number used for the order",
-    shipping: "Delivery fee", itemsTotal: "Products subtotal", addressTitle: "Delivery address", city: "City or town", street: "Street and house number", unit: "Apartment, floor, entrance (optional)", zip: "Postal code (optional)",
+    shipping: "Delivery fee", itemsTotal: "Products subtotal", addressTitle: "Delivery address", areaNote: "Delivery area: {delivery_area}. If the address is outside this area, the order is cancelled and the payment is refunded in full.", city: "City or town", street: "Street and house number", unit: "Apartment, floor, entrance (optional)", zip: "Postal code (optional)",
     reasonHelp: "If the product is defective or does not match its description, say so. In that case there is no cancellation fee.",
     errors: {"name":"Enter your full name.","phone":"Enter a valid Israeli mobile number, for example 050-1234567.","email":"The email address is not valid.","consent":"To continue, confirm that you have read and agree to the terms and cancellation policy.","quantity":"Quantity per product must be between 1 and 10.","lines":"You can order up to 20 different products in one order.","total":"The total is over ₪5,000. Reduce the order to continue.","rateLimited":"Too many requests. Try again in a few minutes.","unavailable":"The store is not available right now. Contact the institute with questions.","address":"Enter a city and a street with a house number. If you enter a postal code, it must have 7 digits."},
     states: {
