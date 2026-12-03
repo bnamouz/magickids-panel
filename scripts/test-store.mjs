@@ -376,25 +376,27 @@ test('import validation: bad records abort the whole run; under-3 mirror matches
   assert.equal(buildRow({ ...catalog[0], image_file: '../x.jpg' }).image_paths.length, 0);
 });
 
-test('store cannot be enabled while business or delivery details are TODO-OWNER', () => {
+test('store opens only with complete business details, approved terms and the flag', () => {
   const business = load('lib/store/business.ts', { './shared': shared });
   const missing = business.missingBusinessFields();
-  // Owner supplied identity, address, email, receipt, the delivery fee and delivery method/time/area (s.14ג(א)(4));
-  // terms approval still gates opening.
-  assert.deepEqual(missing, ['terms_approved']);
+  // Owner supplied identity, address, email, receipt, the delivery fee, delivery method/time/area (s.14ג(א)(4))
+  // and approved the terms (3.12.2026): nothing is left TODO-OWNER.
+  assert.deepEqual(missing, []);
+  assert.deepEqual(business.missingBusinessFields({ ...business.STORE_BUSINESS, terms_approved: { value: 'TODO-OWNER: x', todo: true } }), ['terms_approved']);
   for (const k of ['delivery_method', 'delivery_time', 'delivery_area']) for (const l of ['he', 'ar', 'en'])
     assert.equal(business.STORE_BUSINESS[k][l].todo, false, `${k}.${l}`);
   assert.match(business.STORE_BUSINESS.delivery_time.he.value, /7 ימי עסקים/);
   assert.deepEqual(business.STORE_BUSINESS.delivery_fee, { value: '₪20', todo: false });
   assert.ok(!('pickup' in business.STORE_BUSINESS) && !('pickup_hours' in business.STORE_BUSINESS));
   assert.match(business.STORE_BUSINESS.business_number.value, /^\d{9}$/);
-  assert.equal(business.storeBusinessReady(), false);
+  assert.equal(business.storeBusinessReady(), true);
   assert.doesNotMatch(business.STORE_BUSINESS.name.value, /[\u0590-\u05ff\u0600-\u06ff]/, 'brand name is script-neutral');
   const env = { ...process.env };
   try {
     Object.assign(process.env, { UPAY_STORE_ENABLED: '1', BOOKING_HASH_SECRET: 's'.repeat(40) });
     const flags = (b) => load('lib/store/flags.ts', { '@/lib/payments/upay': { upayConfig: () => ({ ok: true }) }, './business': { storeBusinessReady: () => b.missingBusinessFields().length === 0 } });
-    assert.equal(flags(business).storeEnabled(), false);
+    assert.equal(flags(business).storeEnabled(), true);
+    assert.equal(flags({ missingBusinessFields: () => ['terms_approved'] }).storeEnabled(), false);
     assert.equal(flags({ missingBusinessFields: () => [] }).storeEnabled(), true);
     process.env.UPAY_STORE_ENABLED = '0';
     assert.equal(flags({ missingBusinessFields: () => [] }).storeEnabled(), false);
