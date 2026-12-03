@@ -24,7 +24,8 @@ export const STORE_BUSINESS: StoreBusiness = {
   delivery_area: { he: known('צפון הארץ בלבד (חיפה, הגליל והעמקים)'), ar: known('شمال البلاد فقط (حيفا، الجليل ومنطقة المروج)'), en: known('Northern Israel only (Haifa, the Galilee and the valleys)') },
   // Tax invoices/receipts are issued by the institute's company from its own invoicing account, not by UPAY.
   receipt: { he: known('מופקת על ידי המכון'), ar: known('تصدر عن المعهد'), en: known('issued by the institute') },
-  terms_approved: todo('אישור הבעלים לנוסח התקנון ומדיניות הביטול (גרסה/תאריך)'),
+  // Owner instruction to open the store with the terms as shown to him (delivery version of 3.12.2026).
+  terms_approved: known('3.12.2026'),
 };
 export const STORE_TERMS_URL = '/store/terms';
 export const STORE_CANCEL_URL = '/store/cancel';
