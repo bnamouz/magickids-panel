@@ -7,11 +7,14 @@ import { paySelfService } from './parent-checkout-copy';
 import { formatIls, type PayLanguage } from './public-payment';
 import { publicPaymentCopy } from './payment-link-copy';
 import PaymentContact from './PaymentContact';
+import { readMoxoPayPrefill, type MoxoPayPrefill } from './moxo-pay-prefill';
 import { clearParentAttempt, markParentHandoff, readParentAttempt, startParentAttempt } from './parent-checkout-attempt';
 
-const categories = ['home_moxo', 'therapy', 'class', 'home_visit_phone', 'abroad', 'other'] as const;
+const categories = ['home_moxo', 'clinic_moxo', 'therapy', 'class', 'home_visit_phone', 'abroad', 'other'] as const;
 type Category = typeof categories[number];
 type Choice = Category | 'adhd' | 'rx';
+/** The amount of these types is fixed by the server (₪944); the form never sends one. */
+const fixedPrice = (category: string) => category === 'home_moxo' || category === 'clinic_moxo';
 type Feedback = 'invalid' | 'amount' | 'rate_limited' | 'already_started' | 'storage';
 const choices = [...categories, 'adhd', 'rx'] as const;
 const languages = { he: 'עברית', ar: 'العربية', en: 'English' } as const;
@@ -25,13 +28,14 @@ function validAmount(input: string) {
   return /^[0-9]{1,4}(?:\.[0-9]{1,2})?$/.test(input) && Number(input) >= 1 && Number(input) <= 5000;
 }
 
-export default function ParentCheckout({ enabled, language: initialLanguage, initialService }: { enabled: boolean; language: PayLanguage; initialService?: 'therapy' }) {
+export default function ParentCheckout({ enabled, language: initialLanguage, initialService }: { enabled: boolean; language: PayLanguage; initialService?: 'therapy' | 'clinic_moxo' }) {
   const [language, setLanguage] = useState(initialLanguage);
   const [choice, setChoice] = useState<Choice | ''>(initialService ?? '');
   const [phase, setPhase] = useState<'loading' | 'ready' | 'sending' | 'redirecting' | 'closed'>('loading');
   const [feedback, setFeedback] = useState<Feedback | ''>('');
   const [statusAvailable, setStatusAvailable] = useState(false);
   const [manualAmount, setManualAmount] = useState('');
+  const [prefill, setPrefill] = useState<MoxoPayPrefill>({});
   const submitted = useRef(false);
   const feedbackRef = useRef<HTMLDivElement>(null);
   const t = paySelfService[language];
@@ -51,6 +55,7 @@ export default function ParentCheckout({ enabled, language: initialLanguage, ini
   }
   useEffect(() => {
     if (!enabled) return;
+    if (initialService === 'clinic_moxo') setPrefill(readMoxoPayPrefill());
     restoreAttempt();
     const restore = (event: PageTransitionEvent) => { if (event.persisted) restoreAttempt(); };
     window.addEventListener('pageshow', restore);
@@ -77,8 +82,8 @@ export default function ParentCheckout({ enabled, language: initialLanguage, ini
       setFeedback('invalid');
       return;
     }
-    if (category !== 'home_moxo' && !validAmount(amount)) { setFeedback('amount'); return; }
-    const data = { category, ...(category === 'home_moxo' ? {} : { amount }),
+    if (!fixedPrice(category) && !validAmount(amount)) { setFeedback('amount'); return; }
+    const data = { category, ...(fixedPrice(category) ? {} : { amount }),
       name, childName, phone: paymentPhone, language, consent: true, website: String(form.get('website') ?? '') };
     let attempt;
     try { attempt = startParentAttempt(crypto.randomUUID()); }
@@ -155,26 +160,26 @@ export default function ParentCheckout({ enabled, language: initialLanguage, ini
           <p>{choice === 'adhd' ? t.adhdLink : t.rxLink}</p>
           <a className="btn-ghost min-h-11" href={choice === 'adhd' ? `/book/adhd?lang=${language}` : `/prescription?lang=${language}`}>{t.goToPage}</a>
         </div>}
-        {category === 'home_moxo' && <p className="rounded-lg bg-teal-50 p-3 font-semibold text-teal-950">{t.moxoAmount}</p>}
-        {category && category !== 'home_moxo' && <label>{t.agreedAmount}
+        {fixedPrice(category) && <p className="rounded-lg bg-teal-50 p-3 font-semibold text-teal-950">{t.moxoAmount}</p>}
+        {category && !fixedPrice(category) && <label>{t.agreedAmount}
           <input name="amount" type="text" inputMode="decimal" dir="ltr" autoComplete="off" required maxLength={7}
             value={manualAmount} onChange={e => setManualAmount(e.currentTarget.value)}
             aria-describedby="parent-amount-help" className={field} />
           <span id="parent-amount-help" className="mt-1 block text-sm text-slate-600">{t.agreedAmountHelp}</span>
         </label>}
         {category && <>
-        <label>{t.payerName}<input name="name" autoComplete="name" required minLength={2} maxLength={100} className={field} /></label>
-        <label>{t.childName}<input name="childName" autoComplete="off" required minLength={2} maxLength={100} className={field} aria-describedby="parent-child-help" />
+        <label>{t.payerName}<input name="name" autoComplete="name" required minLength={2} maxLength={100} className={field} defaultValue={category === 'clinic_moxo' ? prefill.name : undefined} /></label>
+        <label>{t.childName}<input name="childName" autoComplete="off" required minLength={2} maxLength={100} className={field} aria-describedby="parent-child-help" defaultValue={category === 'clinic_moxo' ? prefill.childName : undefined} />
           <span id="parent-child-help" className="mt-1 block text-sm text-slate-600">{t.childNameHelp}</span>
         </label>
-        <label>{t.phone}<input name="phone" type="tel" inputMode="tel" dir="ltr" autoComplete="tel" required minLength={7} maxLength={22} className={field} /></label>
+        <label>{t.phone}<input name="phone" type="tel" inputMode="tel" dir="ltr" autoComplete="tel" required minLength={7} maxLength={22} className={field} defaultValue={category === 'clinic_moxo' ? prefill.phone : undefined} /></label>
         <label className="flex items-start gap-3">
           <input name="consent" type="checkbox" required className="mt-1 h-5 w-5 shrink-0 accent-teal-700" />
           <span className="text-sm text-slate-700">{t.consent}</span>
         </label>
         <input name="website" type="text" tabIndex={-1} autoComplete="off" aria-hidden="true" className="hidden" defaultValue="" />
         <p className="text-sm text-slate-600">{p.notice}</p>
-        {category !== 'home_moxo' && validAmount(amountEntered) && <p className="rounded-lg bg-teal-50 p-3 font-semibold text-teal-950">
+        {!fixedPrice(category) && validAmount(amountEntered) && <p className="rounded-lg bg-teal-50 p-3 font-semibold text-teal-950">
           {amountBefore}<bdi dir="ltr">{formatIls(Number(amountEntered))}</bdi>{amountAfter}
         </p>}
         </>}

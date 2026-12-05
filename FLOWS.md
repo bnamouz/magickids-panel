@@ -571,3 +571,58 @@ evaluation; the manager can edit the case page.
   free on the new day, a full day cannot be booked, follow-up counts
   quarter hours, the create request is sent once, no horizontal overflow.
 - Not checked: the live page with a staff session and real data.
+
+# MOXO: Maccabi Sheli question, full payment, staff updates on WhatsApp (2026-12-05)
+
+## Existing flows that must keep working
+- Public /moxo (he/ar/en): contact details, the child's ID, optional
+  preferred day and hour, consent, the physician's referral (required when
+  the test is asked through Maccabi), POST /api/moxo/requests (multipart or
+  JSON). The request is saved as pending; nothing is booked or sent.
+- /admin/moxo (staff): pending and approved requests, the referral file
+  behind a short-lived link, approval with day and hour, WhatsApp
+  confirmation only after the Google Calendar sync, the sync button.
+- Public /pay (he/ar/en): a closed list of payment types, home MOXO fixed
+  at ₪944, an agreed amount for the others, hosted UPAY checkout, the
+  status page. A payment is recorded only; it books nothing.
+- /admin/payment-links: staff links and the parents' payments ledger.
+
+## Requested change (owner, 2026-12-05)
+- /moxo asks whether the patient has Maccabi Sheli and explains why: the
+  test is done through Maccabi only for Maccabi Sheli members with a valid
+  referral; without Maccabi Sheli the test is at full price, ₪944
+  (₪800 + VAT, the price already published on the booking page).
+  - "Yes": as "through Maccabi" before: the referral is required and staff
+    check eligibility (via_maccabi = true).
+  - "No": the form says the full price applies; after the request is saved
+    the family is taken to /pay with "MOXO test at the institute"
+    preselected and the amount fixed at ₪944. The payment is recorded only;
+    the date is still approved by staff.
+- /pay gets the fixed-price type clinic_moxo ("MOXO test at the institute").
+  Needs one migration (payment_links category and the fixed amount in the
+  check and in stage3_parent_checkout). No other schema change.
+- /admin/moxo: each request shows the Maccabi Sheli answer and, for a
+  full-price request, whether a ₪944 clinic MOXO payment from the same
+  phone was received. A new "עדכון בוואטסאפ" button sends the requester an
+  update from the institute number (054-402-0043) with ready answers the
+  staff member can edit before sending, among them "not eligible through
+  Maccabi (no Maccabi Sheli), full price". One message per click; each send
+  is claimed once and audited.
+
+## Checked (2026-12-05)
+- tsc; test:upay (the migration on a real Postgres: clinic_moxo fixed at
+  94400 in the function and in the check, the old unnamed rule replaced,
+  the parent endpoint refuses a stated amount); test:moxo-update (ready
+  replies in three languages, the message endpoint: staff and origin only,
+  one send per request id, unclear sends reported and never repeated,
+  audit without the text); test:moxo-referral, test:moxo-referral-upload,
+  test:sarah-moxo, test:prescriptions, test:intake, test:booking,
+  test:treatment-payment, test:store.
+- Disconnected fixture with invented data (phone and desktop): /moxo in
+  Hebrew and Arabic ("no" shows the full price and leads to /pay with the
+  details filled in from this tab only; "yes" makes the referral
+  mandatory), /pay with clinic_moxo in three languages (no amount field),
+  /admin/moxo list and the update dialog (suggested reply per request,
+  language switch, Hebrew reference text, one send), no horizontal overflow.
+- Not checked: the live pages with a staff session, a real WhatsApp send,
+  a real ₪944 payment. The migration must be applied before the deploy.

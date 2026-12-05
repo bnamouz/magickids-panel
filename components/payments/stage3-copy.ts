@@ -211,7 +211,7 @@ export const payLinkAdmin = {
   title: 'קישורי תשלום',
   create: 'יצירת קישור תשלום',
   category: 'סוג',
-  categories: { moxo_home: 'MOXO בבית', therapy: 'טיפול', abroad: 'ליווי ילדים בחו״ל', class: 'חוג', home_visit_phone: 'ביקור בית / ייעוץ טלפוני', other: 'אחר' },
+  categories: { moxo_home: 'MOXO בבית', clinic_moxo: 'MOXO במכון', therapy: 'טיפול', abroad: 'ליווי ילדים בחו״ל', class: 'חוג', home_visit_phone: 'ביקור בית / ייעוץ טלפוני', other: 'אחר' },
   amount: 'סכום (₪, כולל מע״מ)',
   internalNote: 'הערה פנימית (לא מוצגת להורה)',
   internalNoteHelp: 'אין לרשום מידע רפואי. ההערה מוצגת לצוות בלבד.',
