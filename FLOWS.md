@@ -481,3 +481,48 @@ evaluation; the manager can edit the case page.
 - What may be edited and when: editPlan in lib/development/followup.ts.
 - Keep "no automatic messages" and "show link never cancels a link" unless
   the owner asks otherwise.
+
+# Patient files by case state (2026-12-05)
+
+## Existing flows that must keep working
+- /admin/sessions ("תיקי מטופלים", staff only): search by child, parent or
+  phone; "רק תקועים (3+ ימים)"; a row opens /admin/sessions/<id>; the
+  WhatsApp button opens the staff-to-parent dialog; "תיק חדש" and
+  "תיק מבוגר/ת" stay in the header.
+- /admin/sessions?status=profile_ready still redirects to
+  /admin/intake?stage=ready; the dashboard link
+  /admin/sessions?filter=stuck still lists the stuck files.
+- /admin/intake keeps its own stages and counts; "waiting" and "ready" mean
+  the same thing on both pages (both use intakeProgress).
+- Nothing is written: the page only reads intake_sessions, questionnaires,
+  appointments and the adult track.
+
+## Requested change (owner, 2026-12-05)
+- Opening the patient files shows them divided by case state, with every
+  state the process has: ממתין לשאלון הורים, ממתין לשאלון מורה, ממתין לשאלון
+  הערכה עצמית (adult track), מוכן לזימון, פגישה נקבעה (a visit still ahead),
+  אחרי הפגישה, ממתין לדוח (visit date passed, no report yet), התהליך הסתיים
+  (report produced or file closed), בוטל.
+- A card per state with its count, plus "כל התיקים"; a card opens that state
+  alone (?stage=<id>). The full list is grouped under a heading per state in
+  process order; finished and cancelled files are folded by default.
+- Counts cover every file (the old page read only the latest 100) and follow
+  the search and the "stuck" filter, so a number always equals the rows
+  under it. The adult and cancelled cards appear only when such files exist.
+- Old ?status=<raw status> links open the matching state.
+- On a phone each file is a stacked card; there is no sideways scrolling.
+- Rule: lib/intake/case-categories.ts (caseCategory); data:
+  lib/intake/case-list.ts. No schema change.
+
+## Checked 2026-12-05 (local, synthetic data only)
+- node --test scripts/test-intake.mjs (category rule: every state, a past
+  versus an upcoming visit, a cancelled visit returns the file to ready, a
+  legacy "ready" status without two full questionnaires stays waiting).
+- Browser, desktop 1440 and phone 390: counts equal rows in every section
+  and sum to the total; a card filters to one state; search by name and by
+  a phone typed with dashes; stuck excludes finished files; old ?status=
+  link; unknown ?stage= falls back to the full list; empty result message;
+  folded "finished" section opens; row link and WhatsApp dialog (nothing
+  sent); no horizontal overflow, RTL.
+- Not verifiable without an authorised staff session: the production page
+  with real files.
