@@ -1,6 +1,8 @@
 export type Clinic = 'pediatrics' | 'adhd';
 export const TIME_ZONE = 'Asia/Jerusalem';
 export const HORIZON_DAYS = 28;
+/** Staff booking calendar: the current month and the eleven after it (parents keep HORIZON_DAYS). */
+export const STAFF_CALENDAR_MONTHS = 12;
 export const LEAD_MINUTES = 120;
 export const leadMinutesFor = (clinic: Clinic) => clinic === 'pediatrics' ? 15 : LEAD_MINUTES;
 export type VisitType = 'assessment' | 'followup' | 'flu';

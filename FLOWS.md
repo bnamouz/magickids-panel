@@ -526,3 +526,48 @@ evaluation; the manager can edit the case page.
   sent); no horizontal overflow, RTL.
 - Not verifiable without an authorised staff session: the production page
   with real files.
+
+# Staff booking: a year-long calendar (2026-12-05)
+
+## Existing flows that must keep working
+- "קבע פגישה" on /admin/intake and /admin/sessions/<id> (staff only): type
+  (assessment 60 min when both questionnaires are in, follow-up 15 min),
+  day, hour, quarter for a follow-up, location, notes, optional e-mail and
+  WhatsApp confirmation with the consent check, then
+  POST /api/admin/appointments/create.
+- The server rules do not change: Wednesday only, 16:00/17:00/18:00/19:00
+  for an assessment, quarter hours 16:00–20:00 for a follow-up, a future
+  time, the questionnaire gate, the database guard against double booking
+  and the Google Calendar sync.
+- GET /api/admin/appointments/day-slots?date= keeps its response shape.
+- Parents' public booking keeps its own 28-day horizon (HORIZON_DAYS).
+
+## Requested change (owner, 2026-12-05)
+- When booking, the owner sees the diary for the whole year and picks the
+  date himself. The date list of the next four Wednesdays is replaced by a
+  calendar of twelve months (the current month and the eleven after it). Every clinic Wednesday shows how many hours (assessment) or
+  quarter hours (follow-up) are still free: all free, partly free, full,
+  or closed by a staff override. Picking a day folds the calendar and shows
+  what is already booked that day, as before.
+- GET /api/admin/appointments/year-slots (staff only, read only) returns
+  the summary per Wednesday, from the same sources as the day lookup
+  (v_calendar_reservations, both Google calendars, clinic_day_overrides).
+- If the yearly summary cannot be loaded the calendar still lets staff pick
+  a Wednesday; the per-day lookup and the server remain the gate.
+- Hours that already started today are shown as taken.
+- No schema change; nothing new is written.
+- Small fixes on the way: the confirmation box no longer overflows the
+  dialog on a phone, and the hour field is full width on a phone.
+
+## Checked 2026-12-05 (local, synthetic data only)
+- tsc; test-day-availability (yearly calendar cases added), test-intake,
+  test-booking, test-calendar-consistency, test-moxo-calendar,
+  test-appointment-confirmations, test-confirmation-text, test-dashboard,
+  test-case-actions.
+- Fixture page in a browser, desktop 1440 and phone 390: twelve months,
+  only Wednesdays can be picked, full/partly free/free/closed states,
+  "nearest free day" shortcut, the chosen day folds the calendar and lists
+  what is booked, taken hours are disabled, the chosen hour is kept when
+  free on the new day, a full day cannot be booked, follow-up counts
+  quarter hours, the create request is sent once, no horizontal overflow.
+- Not checked: the live page with a staff session and real data.

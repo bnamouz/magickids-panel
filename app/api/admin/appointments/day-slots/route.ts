@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentStaff } from '@/lib/admin/auth';
-import { dayBusy, hourAvailability } from '@/lib/appointments/day-availability';
+import { dayBusy, elapsed, hourAvailability } from '@/lib/appointments/day-availability';
 import { localToUTC, TIME_ZONE, clinicHours } from '@/lib/booking/schedule';
 import { loadOverrides } from '@/lib/booking/overrides';
 
@@ -15,7 +15,7 @@ export async function GET(req: NextRequest) {
     const { busy, calendarFailed } = await dayBusy(date);
     const overrides = await loadOverrides('adhd', date, 1).catch(() => ({}));
     const window = clinicHours('adhd', date, overrides);
-    const hours = hourAvailability(date, busy, window);
+    const hours = hourAvailability(date, [...busy, ...elapsed(date)], window);
     const fmt = new Intl.DateTimeFormat('he-IL', { timeZone: TIME_ZONE, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
     const windowStart = localToUTC(date, 16 * 60).getTime(), windowEnd = localToUTC(date, 20 * 60).getTime();
     const existing = busy.filter(b => b.start < windowEnd && b.end > windowStart).sort((a, b) => a.start - b.start)
