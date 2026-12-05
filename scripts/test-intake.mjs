@@ -311,3 +311,34 @@ test('the status page accepts every personal-link format the system issues', () 
   const page = fs.readFileSync(path.join(root, 'app/onboarding/status/[token]/page.tsx'), 'utf8');
   assert.match(page, /intakeLinkTokenSchema\.safeParse\(params\.token\)/); assert.doesNotMatch(page, /uuid\(\)\.safeParse\(params\.token\)/);
 });
+
+test('the patient-file list puts every file in exactly one category', () => {
+  const { caseCategory, CASE_CATEGORIES, LEGACY_STATUS_CATEGORY, isCaseCategory } = compile('lib/intake/case-categories.ts');
+  const p = form('vanderbilt_parent'), t = form('vanderbilt_teacher'), now = Date.parse('2026-12-05T10:00:00Z');
+  const at = (input) => caseCategory({ status: 'created', questionnaires: [], appointments: [], ...input }, now);
+  assert.equal(at({}).category, 'parent');
+  assert.match(at({}).detail, /טרם התחיל/);
+  assert.match(at({ status: 'parent_form_started', questionnaires: [{ ...p, is_complete: false, submitted_at: null }] }).detail, /התחיל למלא/);
+  assert.equal(at({ status: 'parent_form_done', questionnaires: [p] }).category, 'teacher');
+  assert.equal(at({ status: 'teacher_link_sent', questionnaires: [p, { ...t, is_complete: false, submitted_at: null }] }).category, 'teacher');
+  // A legacy "ready" status without two full questionnaires is still waiting, exactly as on the intake page.
+  assert.equal(at({ status: 'profile_ready', questionnaires: [p] }).category, 'teacher');
+  assert.equal(at({ status: 'profile_ready', questionnaires: [p, t] }).category, 'ready');
+  assert.equal(at({ track: 'adult' }).category, 'self');
+  assert.equal(at({ track: 'adult', questionnaires: [{ type: 'asrs_adult', is_complete: false }] }).category, 'self');
+  const upcoming = at({ status: 'booked', questionnaires: [p, t], appointments: [{ status: 'scheduled', scheduled_at: '2026-12-09T08:00:00Z' }] });
+  assert.equal(upcoming.category, 'scheduled'); assert.match(upcoming.detail, /9\.12\.2026/);
+  const past = at({ status: 'booked', questionnaires: [p, t], appointments: [{ status: 'scheduled', scheduled_at: '2026-11-30T08:00:00Z' }] });
+  assert.equal(past.category, 'after_visit'); assert.match(past.detail, /30\.11\.2026/);
+  assert.equal(at({ status: 'booked', questionnaires: [p, t], appointments: [{ status: 'attended', scheduled_at: '2026-11-30T08:00:00Z' }, { status: 'scheduled', scheduled_at: '2026-12-20T08:00:00Z' }] }).category, 'scheduled');
+  assert.equal(at({ status: 'booked', questionnaires: [p, t], appointments: [{ status: 'scheduled' }] }).category, 'scheduled');
+  // A cancelled visit returns the file to "ready".
+  assert.equal(at({ status: 'profile_ready', questionnaires: [p, t], appointments: [{ status: 'cancelled', scheduled_at: '2026-12-20T08:00:00Z' }] }).category, 'ready');
+  assert.equal(at({ status: 'reported', questionnaires: [p, t], appointments: [{ status: 'scheduled', scheduled_at: '2026-12-20T08:00:00Z' }] }).category, 'closed');
+  assert.equal(at({ status: 'closed' }).category, 'closed');
+  assert.equal(at({ status: 'cancelled', questionnaires: [p, t] }).category, 'cancelled');
+  const ids = CASE_CATEGORIES.map(c => c.id);
+  assert.equal(new Set(ids).size, ids.length);
+  for (const target of Object.values(LEGACY_STATUS_CATEGORY)) assert.ok(isCaseCategory(target));
+  assert.equal(isCaseCategory('nope'), false); assert.equal(isCaseCategory(undefined), false);
+});
