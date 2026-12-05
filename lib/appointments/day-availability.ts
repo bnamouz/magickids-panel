@@ -36,21 +36,35 @@ export function hourAvailability(date: string, busy: Busy[], window: [number, nu
   });
 }
 
+/** Today's hours that already started count as taken; a past day is taken in full. */
+export function elapsed(date: string, now = Date.now()): Busy[] {
+  const start = localToUTC(date, 0).getTime(), end = localToUTC(date, 24 * 60).getTime();
+  return now > start ? [{ start, end: Math.min(now, end), label: 'שעה שעברה' }] : [];
+}
+
 /** Everything that occupies the doctor on that day: database reservations (all booking tables) plus
  *  non-transparent Google events in the ADHD and pediatrics calendars (covers events added by hand). */
 export async function dayBusy(date: string): Promise<{ busy: Busy[]; calendarFailed: boolean }> {
-  const dayStart = localToUTC(date, 0), dayEnd = localToUTC(date, 24 * 60);
+  return busyBetween(localToUTC(date, 0), localToUTC(date, 24 * 60));
+}
+
+/** The same sources for any span of time (one day in the day lookup, twelve months in the yearly calendar). */
+export async function busyBetween(from: Date, to: Date): Promise<{ busy: Busy[]; calendarFailed: boolean }> {
   const busy: Busy[] = [];
   const db = getSupabaseAdmin();
   const adhd = getCalendarId(), peds = getPediatricsCalendarId();
-  const rows = await db.from('v_calendar_reservations').select('source,starts_at,ends_at,calendar_id,event_id,staff_resource')
-    .lt('starts_at', dayEnd.toISOString()).gt('ends_at', dayStart.toISOString());
-  if (rows.error) throw new Error('unavailable');
   const seenEvents = new Set<string>();
-  for (const r of rows.data ?? []) {
-    if (r.staff_resource !== 'doctor' && r.calendar_id !== adhd && r.calendar_id !== peds) continue; // therapists elsewhere do not block the doctor
-    if (r.event_id) seenEvents.add(r.event_id);
-    busy.push({ start: Date.parse(r.starts_at), end: Date.parse(r.ends_at), label: SOURCE_HE[r.source] ?? 'תפוס' });
+  for (let offset = 0; ; offset += 1000) {
+    const rows = await db.from('v_calendar_reservations').select('source,starts_at,ends_at,calendar_id,event_id,staff_resource')
+      .lt('starts_at', to.toISOString()).gt('ends_at', from.toISOString())
+      .order('starts_at').order('source').order('event_id').range(offset, offset + 999);
+    if (rows.error) throw new Error('unavailable');
+    for (const r of rows.data ?? []) {
+      if (r.staff_resource !== 'doctor' && r.calendar_id !== adhd && r.calendar_id !== peds) continue; // therapists elsewhere do not block the doctor
+      if (r.event_id) seenEvents.add(r.event_id);
+      busy.push({ start: Date.parse(r.starts_at), end: Date.parse(r.ends_at), label: SOURCE_HE[r.source] ?? 'תפוס' });
+    }
+    if ((rows.data ?? []).length < 1000) break;
   }
   let calendarFailed = false;
   try {
@@ -58,7 +72,7 @@ export async function dayBusy(date: string): Promise<{ busy: Busy[]; calendarFai
     for (const calendarId of [...new Set([adhd, peds])]) {
       let pageToken: string | undefined;
       do {
-        const r = await client.events.list({ calendarId, timeMin: dayStart.toISOString(), timeMax: dayEnd.toISOString(), singleEvents: true, showDeleted: false, maxResults: 250, pageToken, fields: 'nextPageToken,items(id,summary,start,end,status,transparency)' }, { timeout: 10000, retry: false });
+        const r = await client.events.list({ calendarId, timeMin: from.toISOString(), timeMax: to.toISOString(), singleEvents: true, showDeleted: false, maxResults: 2500, pageToken, fields: 'nextPageToken,items(id,summary,start,end,status,transparency)' }, { timeout: 10000, retry: false });
         for (const e of (r.data.items ?? []) as calendar_v3.Schema$Event[]) {
           if (e.status === 'cancelled' || e.transparency === 'transparent' || !e.start?.dateTime || !e.end?.dateTime) continue;
           const start = Date.parse(e.start.dateTime), end = Date.parse(e.end.dateTime);

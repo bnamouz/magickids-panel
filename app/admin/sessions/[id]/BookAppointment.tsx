@@ -1,10 +1,11 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { candidateSlots, localParts, isAssessmentSlot, FOLLOWUP_QUARTERS } from '@/lib/booking/schedule';
+import { isAssessmentSlot, FOLLOWUP_QUARTERS } from '@/lib/booking/schedule';
 import { CalendarPlus, X, Loader2, Check, AlertCircle } from 'lucide-react';
 import { ConfirmationFields, ConfirmationStatus, initialNotice, type NoticeOptions } from '@/components/admin/AppointmentConfirmation';
 import type { ConfirmationResult } from '@/lib/appointments/confirmation-copy';
+import BookingYearCalendar, { longDate } from '@/components/admin/BookingYearCalendar';
 
 interface Props {
   sessionId: string;
@@ -30,6 +31,8 @@ export default function BookAppointment({ sessionId, childName, assessmentReady,
   const [open, setOpen] = useState(false);
   const [type, setType] = useState(assessmentReady ? 'assessment' : 'followup');
   const [date, setDate] = useState('');
+  // The yearly calendar is open until a day is picked, and again when staff ask to change the day.
+  const [picking, setPicking] = useState(true);
   const [time, setTime] = useState('16:00');
   const [quarter, setQuarter] = useState<number | null>(null);
   const [quarters, setQuarters] = useState<QuarterSlot[] | null>(null);
@@ -46,7 +49,6 @@ export default function BookAppointment({ sessionId, childName, assessmentReady,
   const [uncertain, setUncertain] = useState(false);
 
   const duration = APPOINTMENT_TYPES.find((t) => t.value === type)?.duration ?? 60;
-  const wednesdayDates = [...new Set(candidateSlots('adhd').map((iso) => localParts(new Date(iso)).date))];
 
   // One availability lookup per chosen day (database guard view + both Google calendars):
   // hours already taken are disabled for assessments, quarters already taken are disabled for follow-ups.
@@ -195,7 +197,7 @@ export default function BookAppointment({ sessionId, childName, assessmentReady,
           onClick={() => !loading && setOpen(false)}
         >
           <div
-            className="bg-white rounded-2xl shadow-xl max-w-md w-full p-6 max-h-[90vh] overflow-y-auto"
+            className="bg-white rounded-2xl shadow-xl max-w-3xl w-full p-4 sm:p-6 max-h-[90vh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
             dir="rtl"
           >
@@ -218,7 +220,7 @@ export default function BookAppointment({ sessionId, childName, assessmentReady,
                 </label>
                 <select
                   value={type}
-                  onChange={(e) => { setType(e.target.value); setDate(''); setTime('16:00'); setQuarter(null); }}
+                  onChange={(e) => { setType(e.target.value); setDate(''); setPicking(true); setTime('16:00'); setQuarter(null); }}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
                 >
                   {APPOINTMENT_TYPES.filter(item => assessmentReady || item.value !== 'assessment').map((t) => (
@@ -233,41 +235,49 @@ export default function BookAppointment({ sessionId, childName, assessmentReady,
                 <p className="text-xs text-slate-500 -mt-2">מעקב מתקיים בימי רביעי בין 16:00–20:00. כל שעה מתחלקת לארבעה רבעי שעה, כך שעד 4 מטופלים יכולים להירשם לאותה שעה.</p>
               )}
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-sm font-semibold text-slate-700 mb-1">
-                    תאריך
-                  </label>
-                  <select aria-label="יום רביעי" value={date} onChange={e=>setDate(e.target.value)} className="w-full border rounded-lg p-2"><option value="">בחירת יום רביעי</option>{wednesdayDates.map(day=><option key={day} value={day}>{day}</option>)}</select>
-                </div>
-                <div>
+              <div>
+                <p className="block text-sm font-semibold text-slate-700 mb-1">תאריך</p>
+                {date && !picking ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#01696f] bg-teal-50 px-3 py-2">
+                    <span className="text-sm font-semibold text-slate-800" data-chosen-date>{longDate(date)}</span>
+                    <button type="button" onClick={() => setPicking(true)} disabled={loading || !!success || uncertain} className="text-sm font-semibold text-[#01696f] underline disabled:opacity-50">החלפת תאריך ביומן השנתי</button>
+                  </div>
+                ) : (
+                  <BookingYearCalendar type={type} value={date} onChange={(next) => { setDate(next); setPicking(false); }} />
+                )}
+              </div>
+
+              {date && !picking && (
+                <div className="sm:max-w-xs">
                   <label className="block text-sm font-semibold text-slate-700 mb-1">
                     שעה
                   </label>
                   <select aria-label="שעה" value={time} onChange={e=>setTime(e.target.value)} disabled={dayLoading} className="w-full border rounded-lg p-2">{(type === 'assessment' ? ['16:00','17:00','18:00','19:00'] : FOLLOWUP_HOURS).map(hour=>{
                     const info = day?.hours.find((h) => h.time === hour);
                     const free = info ? (type === 'assessment' ? info.assessmentAvailable : info.quarters.filter((q) => q.available).length) : null;
-                    const taken = info ? (type === 'assessment' ? !info.assessmentAvailable : free === 0) : false;
-                    const label = !info ? hour : type === 'assessment' ? (taken ? `${hour} · תפוס${info.takenBy ? ` (${info.takenBy})` : ''}` : hour) : (taken ? `${hour} · מלא` : `${hour} · ${free} פנויים`);
+                    // Once the day is loaded, an hour it does not list is outside that day's clinic hours.
+                    const outside = !!day && !info;
+                    const taken = info ? (type === 'assessment' ? !info.assessmentAvailable : free === 0) : outside;
+                    const label = outside ? `${hour} · מחוץ לשעות המרפאה` : !info ? hour : type === 'assessment' ? (taken ? `${hour} · תפוס${info.takenBy ? ` (${info.takenBy})` : ''}` : hour) : (taken ? `${hour} · מלא` : `${hour} · ${free} פנויים`);
                     return <option key={hour} value={hour} disabled={taken}>{label}</option>;
                   })}</select>
                 </div>
-              </div>
+              )}
 
-              {date && (
+              {date && !picking && (
                 <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 space-y-1">
-                  {dayLoading ? <div className="flex items-center gap-2 text-slate-500"><Loader2 size={14} className="animate-spin" /> בודק מה כבר קבוע ביום זה...</div>
+                  {dayLoading || (!day && !dayError) ? <div className="flex items-center gap-2 text-slate-500"><Loader2 size={14} className="animate-spin" /> בודק מה כבר קבוע ביום זה...</div>
                   : dayError ? <p className="text-amber-800">{dayError}</p>
                   : <>
                       <p className="font-semibold">כבר קבוע ביום זה (16:00–20:00): {day?.existing.length ? '' : 'אין תורים — כל השעות פנויות'}</p>
                       {day?.existing.map((e, i) => <p key={i}><span dir="ltr" className="font-mono">{e.time}</span> · {e.label}</p>)}
                       {day?.calendarFailed && <p className="text-amber-800">יומן גוגל לא נטען; מוצגות רק ההזמנות מהמערכת, והשרת ידחה שעה תפוסה ביומן.</p>}
-                      {noHourFree && <p className="text-red-700 font-semibold">אין שעה פנויה ביום זה. בחר/י יום רביעי אחר.</p>}
+                      {noHourFree && <p className="text-red-700 font-semibold">אין שעה פנויה ביום זה. בחר/י יום רביעי אחר ביומן השנתי.</p>}
                     </>}
                 </div>
               )}
 
-              {type === 'followup' && (
+              {type === 'followup' && date && !picking && (
                 <div>
                   <label className="block text-sm font-semibold text-slate-700 mb-1">
                     רבע שעה
@@ -343,7 +353,7 @@ export default function BookAppointment({ sessionId, childName, assessmentReady,
               <div className="flex gap-2 pt-2">
                 <button
                   onClick={submit}
-                  disabled={loading || dayLoading || noHourFree || !!success || uncertain || ((notice.email || notice.whatsapp) && !notice.consentConfirmed)}
+                  disabled={loading || dayLoading || !date || picking || noHourFree || !!success || uncertain || ((notice.email || notice.whatsapp) && !notice.consentConfirmed)}
                   className="flex-1 flex items-center justify-center gap-2 px-4 py-2 bg-[#01696f] text-white rounded-lg font-semibold text-sm hover:bg-[#0C4E54] transition disabled:opacity-50"
                 >
                   {loading ? (
