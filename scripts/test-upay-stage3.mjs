@@ -22,6 +22,7 @@ await pg.exec(sql('20261123120000_prescription_renewals'));
 await pg.exec(sql('20261129120000_upay_payments'));
 await pg.exec(sql('20261130090000_adhd_card_payments'));
 await pg.exec(sql('20261130150000_upay_stage3'));
+await pg.exec(sql('20261205200000_clinic_moxo_payment'));
 
 const query = (text, args = []) => pg.query(text, args);
 const one = async (text, args) => (await query(text, args)).rows[0];
@@ -233,6 +234,28 @@ test('public budgets meet real Stage 2 bucket constraint, and sessions are signe
   }
 });
 
+test('MOXO at the institute is a second fixed-price parent payment, enforced in SQL', async () => {
+  const parent = (category, amount, n) => one(`select stage3_parent_checkout($1,$2,'Demo Payer','Demo Child',
+    '+972500000000','he',$3,$4,$5) as id`, [randomUUID(), category, amount, hash(n), `MK-CLNCMXABC${String.fromCharCode(65 + n % 26)}`]);
+  const result = await parent('clinic_moxo', 100, 901);
+  const l = await linkRow(result.id), p = await payRow(result.id);
+  assert.equal(l.source, 'parent');
+  assert.equal(l.category, 'clinic_moxo');
+  assert.equal(l.amount_agorot, 94400);
+  assert.equal(p.expected_amount, '944.00');
+  // A row written around the function is held to the same price; the home test keeps its rule.
+  const direct = (category, amount, n) => query(`insert into payment_links(idempotency_key,category,name,child_name,phone,language,amount_agorot,token_hash)
+    values($1,$2,'Demo Payer','Demo Child','+972500000000','he',$3,$4)`, [randomUUID(), category, amount, hash(n)]);
+  await assert.rejects(direct('clinic_moxo', 80000, 902), /payment_links_parent_rule/);
+  await assert.rejects(direct('home_moxo', 80000, 903), /payment_links_parent_rule/);
+  await assert.rejects(direct('unknown_type', 94400, 904), /payment_links_category_check/);
+  await direct('therapy', 25000, 905);
+  // The old unnamed rule is gone rather than left beside the new one.
+  const rules = await query(`select conname from pg_constraint where conrelid='public.payment_links'::regclass
+    and contype='c' and pg_get_constraintdef(oid) like '%94400%'`);
+  assert.deepEqual(rules.rows.map(r => r.conname), ['payment_links_parent_rule']);
+});
+
 test('parent API rejects wrong origin, free text and fixed-price tampering, and grants a session only on a fresh claim', async () => {
   const before = process.env.BOOKING_HASH_SECRET;
   process.env.BOOKING_HASH_SECRET = 'fixture-only-'.repeat(4);
@@ -275,6 +298,13 @@ test('parent API rejects wrong origin, free text and fixed-price tampering, and 
       assert.equal((await post({ ...fields, idempotencyKey: randomUUID(), category, amount: '150.50' })).status, 201);
       assert.equal(calls.at(-1).amountAgorot, 15050);
     }
+    // MOXO at the institute without Maccabi Sheli: the server sets the price, and a stated amount is refused.
+    const n = calls.length;
+    assert.equal((await post({ ...fields, idempotencyKey: randomUUID(), category: 'clinic_moxo', amount: '100' })).status, 400);
+    assert.equal(calls.length, n);
+    assert.equal((await post({ ...fields, idempotencyKey: randomUUID(), category: 'clinic_moxo' })).status, 201);
+    assert.equal(calls.at(-1).amountAgorot, 94400);
+    assert.equal(calls.at(-1).category, 'clinic_moxo');
   } finally {
     if (before === undefined) delete process.env.BOOKING_HASH_SECRET;
     else process.env.BOOKING_HASH_SECRET = before;

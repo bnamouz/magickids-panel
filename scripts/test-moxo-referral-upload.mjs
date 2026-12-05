@@ -189,8 +189,13 @@ test('the form offers the file in three languages and sends it with the request'
   assert.match(form, /data\.set\('referral',file\)/);
   for (const key of [",file:'", ",fileHint:'", ",successFile:'", ",successNoFile:'", ",badFile:'", ",bigFile:'"]) assert.equal(form.split(key).length - 1, 3, key);
   // Mandatory only when the family asks through Maccabi; otherwise the referral may still be sent on WhatsApp.
-  assert.match(form, /name="via_maccabi" type="checkbox" checked=\{maccabi\}/);
+  // The Maccabi Sheli question decides it: "yes" is a request through Maccabi, "no" is the full price paid on /pay.
+  assert.match(form, /name="maccabi_sheli" type="radio" required value=\{answer\}/);
+  assert.ok(form.includes("const maccabi=sheli==='yes'"));
+  assert.ok(form.includes("data.set('via_maccabi',maccabi?'true':'false')"));
+  assert.ok(form.includes("`/pay?service=clinic_moxo&lang=${language}`"));
+  assert.ok(!/[?&](name|phone|child)/.test(form.match(/payUrl=`[^`]+`/)[0]), 'no personal details in the address');
   assert.match(form, /name="referral" type="file" required=\{maccabi\}/);
   assert.match(form, /if\(maccabi&&!file\)\{setError\('needFile'\);return;\}/);
-  for (const key of [",viaMaccabi:'", ",fileRequired:'", ",needFile:'"]) assert.equal(form.split(key).length - 1, 3, key);
+  for (const key of [",sheliQuestion:'", ",sheliWhy:'", ",sheliYes:'", ",sheliNo:'", ",sheliNoNote:'", ",payNote:'", ",payAction:'", ",fileRequired:'", ",needFile:'"]) assert.equal(form.split(key).length - 1, 3, key);
 });

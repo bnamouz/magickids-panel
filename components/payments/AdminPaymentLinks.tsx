@@ -6,7 +6,7 @@ import { formatIls, type PayLanguage, type PaymentStage } from './public-payment
 import { payLinkWhatsapp } from './stage3-copy';
 import { payAdminSource as sourceCopy } from './parent-checkout-copy';
 
-const categories = ['home_moxo', 'therapy', 'abroad', 'class', 'home_visit_phone', 'other'] as const;
+const categories = ['home_moxo', 'clinic_moxo', 'therapy', 'abroad', 'class', 'home_visit_phone', 'other'] as const;
 type Category = typeof categories[number];
 export type AdminPaymentLinkPrefill = { name: string; phone: string; category: 'therapy'; amount: string };
 type Row = {
@@ -196,7 +196,7 @@ export default function AdminPaymentLinks({ prefill }: { prefill?: AdminPaymentL
         <fieldset disabled={busy} className="grid min-w-0 gap-4 sm:grid-cols-2">
           <label className="block">{t.category}<select className={field} name="category" value={category} onChange={e => {
             const next = e.currentTarget.value as Category;
-            setAmount(next === 'home_moxo' ? '944' : '');
+            setAmount(next === 'home_moxo' || next === 'clinic_moxo' ? '944' : '');
             setCategory(next);
           }}>{categories.map(item => <option key={item} value={item}>{t.categories[item]}</option>)}</select></label>
           <label className="block">{t.amount}<input className={field} dir="ltr" required name="amount" inputMode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" maxLength={12} value={amount} onChange={e => setAmount(e.currentTarget.value)} /></label>
@@ -237,7 +237,7 @@ export default function AdminPaymentLinks({ prefill }: { prefill?: AdminPaymentL
             {!!row.extra_cashiers?.length && <div><dt>{row.cashier_id ? 'מזהי עסקאות נוספות' : 'מזהי עסקאות שנמצאו'}</dt><dd><bdi dir="ltr">{row.extra_cashiers.join(', ')}</bdi></dd></div>}
             {row.note && <div className="basis-full"><dt>{t.note}</dt><dd className="whitespace-pre-wrap"><bdi>{row.note}</bdi></dd></div>}
           </dl>
-          {row.source === 'parent' && row.category !== 'home_moxo' && <p className="text-sm text-slate-700">{sourceCopy.declaredAmountNote}</p>}
+          {row.source === 'parent' && row.category !== 'home_moxo' && row.category !== 'clinic_moxo' && <p className="text-sm text-slate-700">{sourceCopy.declaredAmountNote}</p>}
           {row.review_reason && <p className="text-sm text-amber-900">{reviewReasons[row.review_reason]}</p>}
           {row.status === 'paid' && <p className="text-sm text-slate-700">{t.paidNote}</p>}
           {(cancellable || recheck) && <div className="flex flex-wrap gap-2">

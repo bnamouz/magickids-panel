@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { budgetParentPay, HOME_MOXO_AGOROT, PARENT_CATEGORIES, parentCheckout, parentPayEnabled, parseStage3Amount,
+import { budgetParentPay, FIXED_AGOROT, PARENT_CATEGORIES, parentCheckout, parentPayEnabled, parseStage3Amount,
   paymentBase, readStage3Json, setPaymentSession, stage3Phone, STAGE3_HEADERS } from '@/lib/payments/stage3';
 
 export const runtime = 'nodejs';
@@ -22,9 +22,10 @@ export async function POST(req: NextRequest) {
   if (!parsed.success) return reply({ error: 'invalid' }, 400);
   const { idempotencyKey, category, name, childName, language, phone: rawPhone, amount } = parsed.data;
   const phone = stage3Phone(rawPhone);
-  const amountAgorot = category === 'home_moxo' ? HOME_MOXO_AGOROT : parseStage3Amount(amount ?? '');
+  const fixed = FIXED_AGOROT[category];
+  const amountAgorot = fixed ?? parseStage3Amount(amount ?? '');
   if (!phone || !amountAgorot || amountAgorot < 100 || amountAgorot > 500_000 ||
-      (category === 'home_moxo' && amount !== undefined)) return reply({ error: 'invalid' }, 400);
+      (fixed !== undefined && amount !== undefined)) return reply({ error: 'invalid' }, 400);
   let base: string;
   try {
     if (!await budgetParentPay(req, phone)) return reply({ error: 'rate_limited' }, 429);
