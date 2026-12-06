@@ -29,6 +29,7 @@ test('the approved-through-Maccabi reply states the 27.10 charge and never calls
   for (const language of ['he', 'ar', 'en']) {
     const text = moxoUpdateText('eligible', language, names);
     assert.ok(text.includes('27.10'), language);
+    assert.match(text, /27\.10 ₪ לשני השלבים יחד|27\.10 ₪ للمرحلتين معًا|₪27\.10 for both stages together/, `${language}: one charge for both stages`);
     assert.ok(!/ללא תשלום|חינם|مجان|free/i.test(text), language);
   }
   assert.ok(MOXO_UPDATE_LABELS.eligible.includes('27.10'));
