@@ -5,7 +5,10 @@ import { getCurrentStaff } from '@/lib/admin/auth';
 import { getCalendarClient, getCalendarId } from '@/lib/google-calendar';
 import { getPediatricsCalendarId } from '@/lib/pediatrics-calendar';
 import { getSupabaseAdmin } from '@/lib/supabase';
-import { sendFromSender, senderIdentity, SENDERS, type SenderKind } from '@/lib/whatsapp-clinic';
+import { sendFromSender, senderIdentity, SENDERS } from '@/lib/whatsapp-clinic';
+import { sendInstituteWhatsAppText } from '@/lib/whatsapp-ultramsg';
+import { ownerWhatsAppIdentity } from '@/lib/appointments/owner-whatsapp-identity';
+import { REQUEST_SENDERS, REQUEST_SENDER_INFO } from '@/lib/admin/request-senders';
 import { TIME_ZONE } from '@/lib/booking/schedule';
 
 export const dynamic = 'force-dynamic';
@@ -16,10 +19,12 @@ const schema = z.object({
   phone: z.string().regex(/^\+?\d{9,15}$/),
   text: z.string().trim().min(5).max(1500),
   templateTitle: z.string().trim().max(80).optional(),
-  sender: z.enum(['doctor', 'clinic']).default('doctor'),
+  // A page loaded before the institute number was offered sends 'doctor' or 'clinic', or nothing: the doctor's number, as before.
+  sender: z.enum(REQUEST_SENDERS).default('doctor'),
 }).strict();
 
-/** Sends a staff-written update about a doctor request to the parent from Dr. Namouz's own WhatsApp (050-995-5137); no fallback to another number.
+/** Sends a staff-written update about a doctor request to the parent from the number the staff member chose: Dr. Namouz's own WhatsApp
+ *  (050-995-5137, the default), the pediatric clinic (054-349-6656) or the institute (054-402-0043); no fallback to another number.
  *  One send per request+text; every attempt is logged in `notifications`, and the calendar event gets a note. */
 export async function POST(req: NextRequest) {
   const staff = await getCurrentStaff();
@@ -40,9 +45,9 @@ export async function POST(req: NextRequest) {
   const eventPhone = (event.description ?? '').match(/טלפון:\s*(\+?[\d\s()-]{7,20})/)?.[1]?.replace(/\D/g, '') ?? '';
   if (!eventPhone || eventPhone !== phone.slice(1)) return NextResponse.json({ error: 'המספר אינו תואם למספר שבבקשה' }, { status: 409 });
 
-  // The chosen number (doctor's or clinic's) is verified against the provider right now; never silently another number.
-  const identity = await senderIdentity(sender as SenderKind, true);
-  const local = SENDERS[sender as SenderKind].local;
+  // The chosen number is verified against the provider right now; never silently another number.
+  const identity = sender === 'institute' ? await ownerWhatsAppIdentity() : await senderIdentity(sender, true);
+  const local = sender === 'institute' ? REQUEST_SENDER_INFO.institute.local : SENDERS[sender].local;
   if (identity !== 'verified') return NextResponse.json({ status: 'sender_unavailable', error: identity, message: `המספר ${local} אינו מחובר כרגע (${identity === 'not_configured' ? 'לא מוגדר' : identity === 'identity_mismatch' ? 'מחובר מספר אחר' : 'אין תשובה מהספק'}). לא נשלח. אפשר לבחור מספר אחר או לשלוח מהטלפון.` }, { status: 503 });
 
   // Once per request+text (protects against a double click); a different text later is a new message.
@@ -54,7 +59,7 @@ export async function POST(req: NextRequest) {
   if (claim.error) return NextResponse.json({ error: 'המערכת אינה זמינה כרגע' }, { status: 503 });
   if (!claim.data) return NextResponse.json({ status: 'duplicate', message: 'הודעה זהה כבר נשלחה להורה עבור בקשה זו.' });
 
-  const wa = await sendFromSender(sender as SenderKind, { toPhone: phone, body: text });
+  const wa = sender === 'institute' ? await sendInstituteWhatsAppText({ toPhone: phone, body: text }) : await sendFromSender(sender, { toPhone: phone, body: text });
   const state = wa.ok ? 'accepted' : wa.error === 'send_uncertain' ? 'unknown' : 'failed';
   await db.from('clinic_notifications').update({ state, provider_id: wa.ok ? wa.id ?? null : `error:${String(wa.error ?? 'unknown').slice(0, 60)}`, updated_at: new Date().toISOString() }).eq('id', key).eq('state', 'sending');
   const now = new Date();
