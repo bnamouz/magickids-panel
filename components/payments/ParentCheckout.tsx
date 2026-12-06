@@ -10,11 +10,13 @@ import PaymentContact from './PaymentContact';
 import { readMoxoPayPrefill, type MoxoPayPrefill } from './moxo-pay-prefill';
 import { clearParentAttempt, markParentHandoff, readParentAttempt, startParentAttempt } from './parent-checkout-attempt';
 
-const categories = ['home_moxo', 'clinic_moxo', 'therapy', 'class', 'home_visit_phone', 'abroad', 'other'] as const;
+const categories = ['home_moxo', 'clinic_moxo', 'clinic_moxo_first', 'therapy', 'class', 'home_visit_phone', 'abroad', 'other'] as const;
 type Category = typeof categories[number];
 type Choice = Category | 'adhd' | 'rx';
-/** The amount of these types is fixed by the server (₪944); the form never sends one. */
-const fixedPrice = (category: string) => category === 'home_moxo' || category === 'clinic_moxo';
+/** The amount of these types is fixed by the server (₪944, or ₪472 for the first MOXO stage alone); the form never sends one. */
+const fixedPrice = (category: string) => category === 'home_moxo' || category === 'clinic_moxo' || category === 'clinic_moxo_first';
+/** Opened from the MOXO request form: the details just entered there are filled in. */
+const fromMoxoRequest = (category: string) => category === 'clinic_moxo' || category === 'clinic_moxo_first';
 type Feedback = 'invalid' | 'amount' | 'rate_limited' | 'already_started' | 'storage';
 const choices = [...categories, 'adhd', 'rx'] as const;
 const languages = { he: 'עברית', ar: 'العربية', en: 'English' } as const;
@@ -28,7 +30,7 @@ function validAmount(input: string) {
   return /^[0-9]{1,4}(?:\.[0-9]{1,2})?$/.test(input) && Number(input) >= 1 && Number(input) <= 5000;
 }
 
-export default function ParentCheckout({ enabled, language: initialLanguage, initialService }: { enabled: boolean; language: PayLanguage; initialService?: 'therapy' | 'clinic_moxo' }) {
+export default function ParentCheckout({ enabled, language: initialLanguage, initialService }: { enabled: boolean; language: PayLanguage; initialService?: 'therapy' | 'clinic_moxo' | 'clinic_moxo_first' }) {
   const [language, setLanguage] = useState(initialLanguage);
   const [choice, setChoice] = useState<Choice | ''>(initialService ?? '');
   const [phase, setPhase] = useState<'loading' | 'ready' | 'sending' | 'redirecting' | 'closed'>('loading');
@@ -55,7 +57,7 @@ export default function ParentCheckout({ enabled, language: initialLanguage, ini
   }
   useEffect(() => {
     if (!enabled) return;
-    if (initialService === 'clinic_moxo') setPrefill(readMoxoPayPrefill());
+    if (initialService && fromMoxoRequest(initialService)) setPrefill(readMoxoPayPrefill());
     restoreAttempt();
     const restore = (event: PageTransitionEvent) => { if (event.persisted) restoreAttempt(); };
     window.addEventListener('pageshow', restore);
@@ -160,7 +162,7 @@ export default function ParentCheckout({ enabled, language: initialLanguage, ini
           <p>{choice === 'adhd' ? t.adhdLink : t.rxLink}</p>
           <a className="btn-ghost min-h-11" href={choice === 'adhd' ? `/book/adhd?lang=${language}` : `/prescription?lang=${language}`}>{t.goToPage}</a>
         </div>}
-        {fixedPrice(category) && <p className="rounded-lg bg-teal-50 p-3 font-semibold text-teal-950">{t.moxoAmount}</p>}
+        {fixedPrice(category) && <p className="rounded-lg bg-teal-50 p-3 font-semibold text-teal-950">{category === 'clinic_moxo_first' ? t.moxoFirstAmount : t.moxoAmount}</p>}
         {category && !fixedPrice(category) && <label>{t.agreedAmount}
           <input name="amount" type="text" inputMode="decimal" dir="ltr" autoComplete="off" required maxLength={7}
             value={manualAmount} onChange={e => setManualAmount(e.currentTarget.value)}
@@ -168,11 +170,11 @@ export default function ParentCheckout({ enabled, language: initialLanguage, ini
           <span id="parent-amount-help" className="mt-1 block text-sm text-slate-600">{t.agreedAmountHelp}</span>
         </label>}
         {category && <>
-        <label>{t.payerName}<input name="name" autoComplete="name" required minLength={2} maxLength={100} className={field} defaultValue={category === 'clinic_moxo' ? prefill.name : undefined} /></label>
-        <label>{t.childName}<input name="childName" autoComplete="off" required minLength={2} maxLength={100} className={field} aria-describedby="parent-child-help" defaultValue={category === 'clinic_moxo' ? prefill.childName : undefined} />
+        <label>{t.payerName}<input name="name" autoComplete="name" required minLength={2} maxLength={100} className={field} defaultValue={fromMoxoRequest(category) ? prefill.name : undefined} /></label>
+        <label>{t.childName}<input name="childName" autoComplete="off" required minLength={2} maxLength={100} className={field} aria-describedby="parent-child-help" defaultValue={fromMoxoRequest(category) ? prefill.childName : undefined} />
           <span id="parent-child-help" className="mt-1 block text-sm text-slate-600">{t.childNameHelp}</span>
         </label>
-        <label>{t.phone}<input name="phone" type="tel" inputMode="tel" dir="ltr" autoComplete="tel" required minLength={7} maxLength={22} className={field} defaultValue={category === 'clinic_moxo' ? prefill.phone : undefined} /></label>
+        <label>{t.phone}<input name="phone" type="tel" inputMode="tel" dir="ltr" autoComplete="tel" required minLength={7} maxLength={22} className={field} defaultValue={fromMoxoRequest(category) ? prefill.phone : undefined} /></label>
         <label className="flex items-start gap-3">
           <input name="consent" type="checkbox" required className="mt-1 h-5 w-5 shrink-0 accent-teal-700" />
           <span className="text-sm text-slate-700">{t.consent}</span>

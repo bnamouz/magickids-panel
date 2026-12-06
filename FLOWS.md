@@ -626,3 +626,49 @@ evaluation; the manager can edit the case page.
   language switch, Hebrew reference text, one send), no horizontal overflow.
 - Not checked: the live pages with a staff session, a real WhatsApp send,
   a real ₪944 payment. The migration must be applied before the deploy.
+
+# MOXO: two stages, ₪472 for the first stage alone (2026-12-06)
+
+## Existing flows that must keep working
+- Everything listed under "MOXO: Maccabi Sheli question, full payment, staff
+  updates on WhatsApp" above: /moxo with the Maccabi Sheli question (yes:
+  referral required, no: paid test and /pay), /pay with home MOXO and clinic
+  MOXO fixed at ₪944, /admin/moxo with the payment line and the WhatsApp
+  update button, /admin/payment-links.
+
+## Requested change (owner, 2026-12-06)
+- The MOXO test at the institute is done in two stages: the first without
+  medication, the second with medication. Both stages cost ₪944
+  (₪800 + VAT); the first stage alone costs half, ₪472 (₪400 + VAT).
+- The ready reply "not eligible through Maccabi" explains the two stages,
+  states both prices and carries two payment links, one per choice
+  (he/ar/en).
+- /moxo: a family that answers "no" to Maccabi Sheli is asked which stages
+  it wants (required). The answer is kept with the request
+  (moxo_requests.stages, null through Maccabi and for earlier requests) and
+  decides which payment type /pay opens with.
+- /pay: clinic_moxo is now labelled "both stages" and stays at ₪944; a new
+  fixed-price type clinic_moxo_first is ₪472. The amount is set by the
+  server and by the database, never by the page.
+- /admin/moxo: a paid request shows the stages that were asked for and,
+  when a payment from the same phone is found, which of the two it was.
+- /admin/payment-links: staff can create a link of the new type; the amount
+  is filled in and fixed at ₪472.
+- Two additive migrations: 20261206120000_clinic_moxo_first_stage.sql
+  (payment_links category, the fixed amount in the parent rule and in
+  stage3_parent_checkout) and 20261206120100_moxo_request_stages.sql (one
+  nullable column). Both must be applied before the deploy: without the
+  column a paid request with a stages answer is refused with 503.
+- Unchanged: the home MOXO test (₪944), the Maccabi route (the stages are
+  not asked there), Sarah's phone answers and the public website.
+
+## Checked (2026-12-06)
+- tsc; test:upay (both migrations on a real Postgres: clinic_moxo_first is
+  47200 whatever amount is sent, a direct insert with another amount is
+  refused, the parent endpoint refuses a stated amount);
+  test:moxo-update (the reply in three languages: both stages, both prices,
+  two links each on its own line, the prices equal to what /pay charges;
+  the form asks the stages only of a paying family);
+  test:moxo-referral-upload (the stages are kept for a paid request and not
+  through Maccabi, any other value is refused before saving);
+  test:moxo-referral, test:sarah-moxo.

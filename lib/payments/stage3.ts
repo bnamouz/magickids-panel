@@ -8,11 +8,11 @@ const db = () => getSupabaseAdmin();
 const TABLE = 'payment_links';
 const PAY = 'upay_payments';
 const PURPOSES = ['payment_link', 'prescription_renewal'];
-export const LINK_CATEGORIES = ['home_moxo', 'clinic_moxo', 'therapy', 'abroad', 'class', 'home_visit_phone', 'other'] as const;
+export const LINK_CATEGORIES = ['home_moxo', 'clinic_moxo', 'clinic_moxo_first', 'therapy', 'abroad', 'class', 'home_visit_phone', 'other'] as const;
 export const PARENT_CATEGORIES = LINK_CATEGORIES;
 export const HOME_MOXO_AGOROT = 94_400;
-/** Payment types whose amount the server fixes: the MOXO test at home and at the institute, ₪944 each. */
-export const FIXED_AGOROT: Partial<Record<typeof LINK_CATEGORIES[number], number>> = { home_moxo: HOME_MOXO_AGOROT, clinic_moxo: 94_400 };
+/** Payment types whose amount the server fixes: MOXO at home and both stages at the institute ₪944, the first stage alone ₪472. */
+export const FIXED_AGOROT: Partial<Record<typeof LINK_CATEGORIES[number], number>> = { home_moxo: HOME_MOXO_AGOROT, clinic_moxo: 94_400, clinic_moxo_first: 47_200 };
 export const STAGE3_HEADERS = { 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex, nofollow' };
 const COOKIE = '__Host-mk_payment_status';
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;

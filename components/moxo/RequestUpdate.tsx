@@ -49,7 +49,7 @@ export default function RequestUpdate({ id, contactName, patientName, phone, lan
             {(Object.keys(LANGUAGES) as MoxoUpdateLanguage[]).map(option => <option key={option} value={option}>{LANGUAGES[option]}{option === language ? ' (שפת הבקשה)' : ''}</option>)}
           </select></label>
         <label className="block font-semibold">נוסח ההודעה (אפשר לערוך לפני השליחה)
-          <textarea dir="auto" required minLength={2} maxLength={1000} rows={9} value={text} disabled={busy || locked} onChange={e => setText(e.target.value)} className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-normal" /></label>
+          <textarea dir="auto" required minLength={2} maxLength={1000} rows={16} value={text} disabled={busy || locked} onChange={e => setText(e.target.value)} className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-normal" /></label>
         {lang !== 'he' && key !== 'free' && <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-700"><span className="font-semibold">הנוסח המוכן בעברית, לעיון: </span>{moxoUpdateText(key, 'he', names)}</p>}
         {status && <p role={status.bad ? 'alert' : 'status'} className={`text-sm font-bold ${status.bad ? 'text-red-700' : 'text-teal-800'}`}>{status.text}</p>}
         <div className="flex flex-wrap gap-3">
