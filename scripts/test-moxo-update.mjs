@@ -25,6 +25,15 @@ const templates = compile('lib/moxo/update-templates.ts');
 const { MOXO_UPDATE_KEYS, MOXO_UPDATE_LABELS, MOXO_UPDATE_SENDERS, MOXO_UPDATE_SENDER_INFO, moxoUpdateText, moxoPayLink } = templates;
 const names = { contact: 'Synthetic parent', patient: 'Synthetic child' };
 
+test('the approved-through-Maccabi reply states the 27.10 charge and never calls the test free', () => {
+  for (const language of ['he', 'ar', 'en']) {
+    const text = moxoUpdateText('eligible', language, names);
+    assert.ok(text.includes('27.10'), language);
+    assert.ok(!/ללא תשלום|חינם|مجان|free/i.test(text), language);
+  }
+  assert.ok(MOXO_UPDATE_LABELS.eligible.includes('27.10'));
+});
+
 test('every ready reply exists in three languages, names the family and fits one message', () => {
   assert.deepEqual([...MOXO_UPDATE_KEYS], ['not_eligible', 'need_referral', 'referral_invalid', 'eligible', 'in_review', 'paid', 'free']);
   for (const key of MOXO_UPDATE_KEYS) {
