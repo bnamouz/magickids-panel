@@ -1,10 +1,22 @@
 /**
- * Ready replies the staff can send from the institute WhatsApp to whoever asked for a MOXO test.
+ * Ready replies the staff can send on WhatsApp to whoever asked for a MOXO test (from the institute number unless another is picked).
  * Each one is only a starting text: the staff member reads it, may edit it, and sends one message per click.
  */
 export type MoxoUpdateLanguage = 'he' | 'ar' | 'en';
 export const MOXO_UPDATE_KEYS = ['not_eligible', 'need_referral', 'referral_invalid', 'eligible', 'in_review', 'paid', 'free'] as const;
 export type MoxoUpdateKey = typeof MOXO_UPDATE_KEYS[number];
+
+/**
+ * The WhatsApp numbers an update can leave from, in the order the staff dialog offers them.
+ * The institute number comes first and is the one used unless the staff member picks another.
+ */
+export const MOXO_UPDATE_SENDERS = ['institute', 'doctor', 'clinic'] as const;
+export type MoxoUpdateSender = typeof MOXO_UPDATE_SENDERS[number];
+export const MOXO_UPDATE_SENDER_INFO: Record<MoxoUpdateSender, { label: string; local: string }> = {
+  institute: { label: 'וואטסאפ המכון', local: '054-402-0043' },
+  doctor: { label: 'המספר של ד״ר נמוז', local: '050-995-5137' },
+  clinic: { label: 'מספר מרפאת הילדים', local: '054-349-6656' },
+};
 
 /** What the staff member sees in the list (always Hebrew). */
 export const MOXO_UPDATE_LABELS: Record<MoxoUpdateKey, string> = {
