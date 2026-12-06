@@ -294,6 +294,7 @@ const base=fs.readFileSync('supabase/migrations/20261018120000_adhd_payment_requ
 await pg.exec("create table audit_log (id bigserial primary key, actor_id uuid, actor_type text not null check (actor_type in ('user','system','parent','teacher','external')), action text, entity_type text, entity_id uuid, metadata jsonb, created_at timestamptz default now());");
 await pg.exec(base);
 await pg.exec(fs.readFileSync('supabase/migrations/20261130090000_adhd_card_payments.sql','utf8'));
+await pg.exec(fs.readFileSync('supabase/migrations/20261206160000_adhd_payment_moxo_stages.sql','utf8'));
 const SECRET='x'.repeat(40); process.env.BOOKING_HASH_SECRET=SECRET;
 await pg.exec("create table clinic_notifications (id text primary key, state text not null default 'pending' check(state in ('pending','sending','accepted','failed','unknown')), provider_id text, updated_at timestamptz not null default now());");
 // notifyOnce stand-in with the real outbox semantics (claim pending/failed once); 'crash' simulates the process dying.
@@ -330,7 +331,7 @@ test('card flag: off unless UPAY_PARENT_CARD_ENABLED=1 and UPAY configured; pric
   assert.equal(card.parentCardEnabled({...ENV}),false); assert.equal(card.parentCardEnabled({...ENV,UPAY_PARENT_CARD_ENABLED:'true'}),false);
   assert.equal(card.parentCardEnabled({UPAY_PARENT_CARD_ENABLED:'1'}),false); assert.equal(card.parentCardEnabled({...ENV,UPAY_PARENT_CARD_ENABLED:'1'}),true);
   assert.deepEqual(card.adhdCardClientConfig({}),{cardEnabled:false,cardPrices:null});
-  assert.deepEqual(card.adhdCardClientConfig({...ENV,UPAY_PARENT_CARD_ENABLED:'1'}),{cardEnabled:true,cardPrices:{assessment:1416,assessmentMoxo:2360,followup:590}});
+  assert.deepEqual(card.adhdCardClientConfig({...ENV,UPAY_PARENT_CARD_ENABLED:'1'}),{cardEnabled:true,cardPrices:{assessment:1416,assessmentMoxo:2360,assessmentMoxoFirst:1888,followup:590}});
   process.env.UPAY_PARENT_CARD_ENABLED='0';
   try { await assert.rejects(()=>card.createCardCheckout(input(),ctx()),(e)=>e.code==='card_unavailable'); } finally { process.env.UPAY_PARENT_CARD_ENABLED='1'; }
   assert.equal((await pg.query("select count(*)::int n from adhd_payment_requests")).rows[0].n,0);
@@ -803,6 +804,62 @@ test('admin card re-check: trusted path, approves a found payment, reports detai
   const bank=(await pg.query("select id from adhd_payment_requests where payment_method='bank' limit 1")).rows[0];
   assert.equal(await card.adminCardRecheck(bank.id),null);
   const attempts=await card.loadRecentCardAttempts(); assert.ok(attempts.every((x)=>['awaiting_card','card_expired'].includes(x.status))); assert.ok(attempts.length>0);
+});
+
+test('MOXO stages: the first stage alone adds 472; the server stores, prices and checks the stages', async () => {
+  assert.equal(prices.amountFor('assessment',true),2360); assert.equal(prices.amountFor('assessment',true,'both'),2360); assert.equal(prices.amountFor('assessment',true,'first'),1888);
+  assert.equal(prices.amountFor('assessment',true,null),2360,'a request from before the choice is priced for both stages');
+  assert.equal(prices.amountFor('assessment',false,'first'),1416); assert.equal(prices.amountFor('followup',true,'first'),590);
+  assert.equal(prices.moxoPrice('both'),944); assert.equal(prices.moxoPrice('first'),472);
+  const kid={childId:'410000011',phone:'+972503340011'};
+  const c=await card.createCardCheckout(input({...kid,moxoStages:'first'}),ctx());
+  assert.equal(c.fields.amount,'1888'); assert.ok(c.fields.paymentdetails.includes('MOXO שלב ראשון'));
+  let r=await reqRow(c.reference); assert.equal(r.moxo,true); assert.equal(r.moxo_stages,'first'); assert.equal(r.amount_ils,1888);
+  const again=await card.createCardCheckout(input({...kid,moxoStages:'first'}),ctx()); assert.equal(again.reference,c.reference); assert.equal(again.reused,true);
+  // Choosing both stages instead retires the first attempt and opens a new one at the full price.
+  const both=await card.createCardCheckout(input({...kid,moxoStages:'both'}),ctx());
+  assert.notEqual(both.reference,c.reference); assert.equal(both.fields.amount,'2360'); assert.ok(!both.fields.paymentdetails.includes('שלב ראשון'));
+  assert.equal((await reqRow(c.reference)).status,'card_expired'); assert.equal((await reqRow(both.reference)).moxo_stages,'both');
+  // A page loaded before the choice existed sends no stages: both, as before.
+  const old=await card.createCardCheckout(input({childId:'410000012',phone:'+972503340012'}),ctx());
+  assert.equal(old.fields.amount,'2360'); assert.equal((await reqRow(old.reference)).moxo_stages,'both');
+  // Stages without a MOXO test, or on a follow-up visit, are ignored.
+  const none=await card.createCardCheckout(input({childId:'410000013',phone:'+972503340013',moxo:false,moxoStages:'first'}),ctx());
+  assert.equal(none.fields.amount,'1416'); assert.equal((await reqRow(none.reference)).moxo_stages,null);
+  const fu=await card.createCardCheckout(input({childId:'410000015',phone:'+972503340015',visitType:'followup',moxoStages:'first'}),ctx());
+  assert.equal(fu.fields.amount,'590'); r=await reqRow(fu.reference); assert.equal(r.moxo,false); assert.equal(r.moxo_stages,null);
+  // A verified payment of the first-stage price approves the request.
+  const paid=await card.createCardCheckout(input({childId:'410000014',phone:'+972503340014',moxoStages:'first'}),ctx());
+  upayTx.push(paidTx(paid.reference,{amount:'1888'})); await returnHit(paid.reference);
+  r=await reqRow(paid.reference); assert.equal(r.status,'approved'); assert.ok(r.booking_token_hash);
+  // The first-stage price never approves a request for both stages, also when the snapshot was lowered.
+  const cheat=await card.createCardCheckout(input({childId:'410000016',phone:'+972503340016',moxoStages:'both'}),ctx());
+  await pg.query("update adhd_payment_requests set amount_ils=1888 where upay_payment_id=(select id from upay_payments where reference=$1)",[cheat.reference]);
+  upayTx.push(paidTx(cheat.reference,{amount:'1888'})); await returnHit(cheat.reference);
+  r=await reqRow(cheat.reference); assert.equal(r.status,'card_review'); assert.equal(r.booking_token_hash,null);
+  // A request from before the choice (MOXO without stages) is still approved at the price of both stages.
+  const legacy=await card.createCardCheckout(input({childId:'410000017',phone:'+972503340017'}),ctx());
+  await pg.query("update adhd_payment_requests set moxo_stages=null where upay_payment_id=(select id from upay_payments where reference=$1)",[legacy.reference]);
+  upayTx.push(paidTx(legacy.reference)); await returnHit(legacy.reference);
+  assert.equal((await reqRow(legacy.reference)).status,'approved');
+  // Schema: only the two values, and never without a MOXO test.
+  await assert.rejects(()=>pg.query("update adhd_payment_requests set moxo_stages='second' where upay_payment_id=(select id from upay_payments where reference=$1)",[both.reference]));
+  await assert.rejects(()=>pg.query("update adhd_payment_requests set moxo_stages='first' where upay_payment_id=(select id from upay_payments where reference=$1)",[none.reference]));
+  // Routes and pages carry the choice; old pages default to both stages.
+  const cardRoute=fs.readFileSync('app/api/booking/adhd/payment/card/route.ts','utf8'), proofRoute=fs.readFileSync('app/api/booking/adhd/payment/route.ts','utf8');
+  for (const src of [cardRoute,proofRoute]) assert.match(src,/moxoStages: z\.enum\(MOXO_STAGES\)\.default\('both'\)/);
+  assert.match(proofRoute,/moxo_stages: stages, amount_ils: amountFor\(b\.visitType, moxo, stages\)/);
+  assert.match(fs.readFileSync('app/api/booking/adhd/payment/check/route.ts','utf8'),/moxoStages: r\.data\.moxo \? r\.data\.moxo_stages : null/);
+  const page=fs.readFileSync('components/booking/PaymentRequest.tsx','utf8');
+  assert.match(page,/useState<'none' \| MoxoStages>\('none'\)/,'no MOXO test is chosen by default');
+  assert.match(page,/\['none', 'both', 'first'\] as const/); assert.match(page,/moxoStages: moxoChoice/); assert.match(page,/data\.set\('moxoStages', moxoChoice\)/);
+  const copy=compile('lib/booking/payment-copy.ts').paymentCopy;
+  for (const lang of ['he','ar','en']) {
+    const t=copy[lang];
+    for (const k of ['moxoNone','moxoBoth','moxoFirst','moxoStagesAsk','moxoBothPaid','moxoFirstPaid']) assert.ok(t[k]&&t[k].length>3,`${lang}.${k}`);
+    assert.ok(t.moxoBothPaid.includes('944')&&t.moxoFirstPaid.includes('472')&&t.moxoBoth.includes('800')&&t.moxoFirst.includes('400'),lang);
+    assert.ok(!t.moxoMaccabiNote.includes('944'),`${lang}: the prices are on the two choices, not in the note`);
+  }
 });
 
 test('card schema: proof only for bank/Bit, card-only statuses, approved card rows must be linked', async () => {

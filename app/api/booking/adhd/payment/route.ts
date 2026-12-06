@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createHmac, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { getSupabaseAdmin } from '@/lib/supabase';
-import { amountFor } from '@/lib/booking/payments';
+import { amountFor, MOXO_STAGES } from '@/lib/booking/payments';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -13,6 +13,8 @@ const schema = z.object({
   visitType: z.enum(['assessment', 'followup']),
   fund: z.enum(['clalit', 'meuhedet', 'leumit', 'private']),
   moxo: z.enum(['true', 'false']),
+  // Absent from pages loaded before the choice existed: those add both stages, as before.
+  moxoStages: z.enum(MOXO_STAGES).default('both'),
   method: z.enum(['bank', 'bit']),
   childName: name, childId: z.string().trim().regex(/^[0-9]{9}$/).refine(v => v !== '000000000'),
   parentName: name, phone: z.string().trim().regex(/^[+\d() .-]{7,25}$/),
@@ -33,7 +35,7 @@ export async function POST(req: NextRequest) {
   if (!secret || secret.length < 32) return reply({ error: 'unavailable' }, 503);
   let form: FormData; try { form = await req.formData(); } catch { return reply({ error: 'invalid_body' }, 400); }
   const fields: Record<string, unknown> = {};
-  for (const k of ['visitType', 'fund', 'moxo', 'method', 'childName', 'childId', 'parentName', 'phone', 'language', 'consent', 'website']) fields[k] = form.get(k) ?? undefined;
+  for (const k of ['visitType', 'fund', 'moxo', 'moxoStages', 'method', 'childName', 'childId', 'parentName', 'phone', 'language', 'consent', 'website']) fields[k] = form.get(k) ?? undefined;
   const parsed = schema.safeParse(fields);
   if (!parsed.success) return reply({ error: 'invalid_body' }, 400);
   const b = parsed.data;
@@ -52,7 +54,8 @@ export async function POST(req: NextRequest) {
     if ((recent.count ?? 0) >= 5) return reply({ error: 'rate_limited' }, 429);
     const id = randomUUID(), path = `${id}.${k.ext}`;
     const moxo = b.visitType === 'assessment' && b.moxo === 'true';
-    const ins = await db.from('adhd_payment_requests').insert({ id, visit_type: b.visitType, fund: b.fund, moxo, amount_ils: amountFor(b.visitType, moxo), payment_method: b.method,
+    const stages = moxo ? b.moxoStages : null;
+    const ins = await db.from('adhd_payment_requests').insert({ id, visit_type: b.visitType, fund: b.fund, moxo, moxo_stages: stages, amount_ils: amountFor(b.visitType, moxo, stages), payment_method: b.method,
       child_name: b.childName, child_id: b.childId, parent_name: b.parentName, phone, language: b.language, proof_path: path, proof_type: k.type, status: 'uploading', ip_hash: ipHash });
     if (ins.error) throw ins.error;
     const up = await db.storage.from('adhd-payments').upload(path, bytes, { contentType: k.type, upsert: false, cacheControl: '0' });
