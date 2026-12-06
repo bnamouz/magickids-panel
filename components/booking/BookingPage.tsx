@@ -31,6 +31,8 @@ export default function BookingPage({ clinic, initialLanguage, cardEnabled = fal
   const [fund, setFund] = useState<Fund | ''>('');
   const [sheli, setSheli] = useState(false);
   const [moxo, setMoxo] = useState(false);
+  // Stages of a paid MOXO test: chosen here by a Maccabi family without Maccabi Sheli, read from the approved payment otherwise.
+  const [moxoStages, setMoxoStages] = useState<'' | 'both' | 'first'>('');
   const [payToken, setPayToken] = useState('');
   const [payReady, setPayReady] = useState(false);
   const [payError, setPayError] = useState('');
@@ -89,7 +91,7 @@ export default function BookingPage({ clinic, initialLanguage, cardEnabled = fal
     if (pay && clinic === 'adhd' && /^[0-9a-f]{48}$/.test(pay)) {
       setPayToken(pay);
       fetch('/api/booking/adhd/payment/check', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ payToken: pay }), cache: 'no-store' })
-        .then(r => r.json()).then(d => { if (d.ok) { setFund(d.fund); setMoxo(d.moxo === true); setVisitType(d.visitType); setPayReady(true); } else setPayError(d.error || 'invalid_payment'); })
+        .then(r => r.json()).then(d => { if (d.ok) { setFund(d.fund); setMoxo(d.moxo === true); setMoxoStages(d.moxoStages === 'first' || d.moxoStages === 'both' ? d.moxoStages : ''); setVisitType(d.visitType); setPayReady(true); } else setPayError(d.error || 'invalid_payment'); })
         .catch(() => setPayError('invalid_payment'));
     }
     const token = hash.get('token');
@@ -140,7 +142,7 @@ export default function BookingPage({ clinic, initialLanguage, cardEnabled = fal
       language, reminderConsent: fields.get('reminderConsent') === 'on',
       phone: String(fields.get('phone') ?? '').trim(), consent: fields.get('consent') === 'on', website: String(fields.get('website') ?? ''),
       ...(clinic === 'adhd' && visitType === 'assessment' ? { parentToken: token } : {}),
-      ...(clinic === 'adhd' && fund ? { fund, ...(fund === 'maccabi' ? { maccabiSheli: sheli } : {}), ...(visitType === 'assessment' ? { moxo } : {}), ...(fund !== 'maccabi' && payToken ? { payToken } : {}) } : {}),
+      ...(clinic === 'adhd' && fund ? { fund, ...(fund === 'maccabi' ? { maccabiSheli: sheli } : {}), ...(visitType === 'assessment' ? { moxo, ...(fund === 'maccabi' && moxo && !sheli && moxoStages ? { moxoStages } : {}) } : {}), ...(fund !== 'maccabi' && payToken ? { payToken } : {}) } : {}),
     };
     retryBody.current = body;
     setSending(true); setError('');
@@ -196,6 +198,9 @@ export default function BookingPage({ clinic, initialLanguage, cardEnabled = fal
               <label><input type="checkbox" checked={sheli} onChange={e => setSheli(e.target.checked)} />{p.sheli}</label>
               {visitType === 'assessment' && <label><input type="checkbox" checked={moxo} onChange={e => setMoxo(e.target.checked)} />{p.moxoAsk}</label>}
               {visitType === 'assessment' && moxo && <p className={styles.muted}>{p.moxoSheliPrice}{!sheli && ` ${p.moxoMaccabiNote}`}</p>}
+              {visitType === 'assessment' && moxo && !sheli && <><fieldset className={styles.moxoStages} disabled={sending || uncertain}><legend>{p.moxoStagesAsk}</legend>
+                  {(['both', 'first'] as const).map(option => <label key={option}><input type="radio" name="moxo-stages" checked={moxoStages === option} onChange={() => setMoxoStages(option)} /><span>{option === 'both' ? p.moxoBothPaid : p.moxoFirstPaid}</span></label>)}
+                </fieldset></>}
               {visitType === 'assessment' && moxo && moxoReferral}
             </div>}
           </>}</>}

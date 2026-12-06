@@ -6,6 +6,7 @@ import { getCalendarClient, getCalendarId } from '@/lib/google-calendar';
 import { getPediatricsCalendarId } from '@/lib/pediatrics-calendar';
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { fundLines } from './fund-lines';
+import { MOXO_STAGES, type MoxoStages } from './payments';
 import { eventTitle } from '@/lib/calendar-title';
 import { BOOKING_TOKEN_TTL_MS, isBookingToken, tokenExpired, tokenHash } from './payment-tokens';
 import { candidateSlots, leadMinutesFor, durationFor, freeSlots, overlaps, parseFreeBusy, TIME_ZONE, type Clinic, type VisitType } from './schedule';
@@ -33,6 +34,7 @@ export const bookingSchema = z.object({
   fund: z.enum(['maccabi', 'clalit', 'meuhedet', 'leumit', 'private']).optional(),
   maccabiSheli: z.boolean().optional(),
   moxo: z.boolean().optional(),
+  moxoStages: z.enum(MOXO_STAGES).optional(),
   payToken: z.string().regex(/^[0-9a-f]{48}$/).optional(),
 }).strict();
 // Public/staff HTTP routes require the ID through bookingSchema.
@@ -142,9 +144,11 @@ export async function book(clinic: Clinic, body: BookingBody, clientIp: string, 
   const eventId = `mk${body.requestId.replaceAll('-', '')}`; // Calendar-compatible, stable across retries.
   // Outside Maccabi, an ADHD visit is booked only with the personal link issued after the payment proof was approved.
   let payment: { id: string; status: string } | null = null;
+  // MOXO stages in the calendar event: a paying family's choice is read from its approved payment, a Maccabi family's from the form.
+  let moxoStages: MoxoStages | null = body.fund === 'maccabi' && body.moxo && !body.maccabiSheli ? body.moxoStages ?? null : null;
   if (clinic === 'adhd' && body.fund && body.fund !== 'maccabi') {
     if (!isBookingToken(body.payToken)) throw new BookingError('payment_required', 402);
-    const pr = await db.from('adhd_payment_requests').select('id,status,visit_type,booking_id,booking_token_expires_at').eq('booking_token_hash', tokenHash(body.payToken)).maybeSingle();
+    const pr = await db.from('adhd_payment_requests').select('id,status,visit_type,moxo,moxo_stages,booking_id,booking_token_expires_at').eq('booking_token_hash', tokenHash(body.payToken)).maybeSingle();
     if (pr.error) throw new BookingError('unavailable');
     if (!pr.data || pr.data.visit_type !== visitType) throw new BookingError('invalid_payment', 403);
     if (pr.data.status === 'booked' && pr.data.booking_id !== body.requestId) throw new BookingError('payment_used', 409);
@@ -152,6 +156,7 @@ export async function book(clinic: Clinic, body: BookingBody, clientIp: string, 
     // An approved link past its 14 days no longer books (staff send a new one); a booked retry of the same request still completes.
     if (pr.data.status === 'approved' && tokenExpired(pr.data.booking_token_expires_at)) throw new BookingError('payment_expired', 410);
     payment = pr.data;
+    moxoStages = pr.data.moxo && (pr.data.moxo_stages === 'first' || pr.data.moxo_stages === 'both') ? pr.data.moxo_stages : null;
   }
   const intake = clinic === 'adhd' && visitType === 'assessment' ? await checkIntake(body.parentToken ?? '', prior ? eventId : undefined) : null;
   // The ID typed here must be the child whose case was opened; a case opened before the ID field existed adopts it.
@@ -194,7 +199,7 @@ export async function book(clinic: Clinic, body: BookingBody, clientIp: string, 
       event = (await calendar.events.insert({ calendarId, sendUpdates: 'none', requestBody: {
         id: eventId,
         summary: eventTitle(intake?.childName || body.childName, clinic === 'adhd' ? (visitType === 'flu' ? 'assessment' : visitType) : visitType === 'flu' ? 'flu' : 'pediatrics'),
-        description: `${body.childId ? `תעודת זהות המטופל/ת: ${body.childId}\n` : ''}הורה: ${body.parentName}\nטלפון: ${phone}\n${fundLines(clinic, body, visitType)}${staffBooking ? 'נקבע בדאשבורד המרפאה' : 'נקבע באתר המכון'}\nאסמכתא: ${body.requestId}${clinic === 'adhd' ? `\nניווט למכון: ${INSTITUTE_MAP_URL}` : ''}`,
+        description: `${body.childId ? `תעודת זהות המטופל/ת: ${body.childId}\n` : ''}הורה: ${body.parentName}\nטלפון: ${phone}\n${fundLines(clinic, { ...body, moxoStages }, visitType)}${staffBooking ? 'נקבע בדאשבורד המרפאה' : 'נקבע באתר המכון'}\nאסמכתא: ${body.requestId}${clinic === 'adhd' ? `\nניווט למכון: ${INSTITUTE_MAP_URL}` : ''}`,
         location: addressFor(clinic, 'he'),
         start: { dateTime: start, timeZone: TIME_ZONE }, end: { dateTime: end, timeZone: TIME_ZONE },
         visibility: 'private', transparency: 'opaque',

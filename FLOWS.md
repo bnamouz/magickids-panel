@@ -719,6 +719,57 @@ evaluation; the manager can edit the case page.
 - Not checked: the live page with a staff session, a real WhatsApp send from
   each number, a live phone call with Sarah after the push to ElevenLabs.
 
+# ADHD booking page: choosing the MOXO stages (2026-12-06)
+
+## Existing flows that must keep working
+- /book/adhd: Maccabi families book without paying in advance; Clalit,
+  Meuhedet, Leumit and private families pay first (card through UPAY, or bank
+  transfer / Bit with a proof the staff verify) and then get a personal link
+  to choose a time. The owner asked to leave the way of paying and the order
+  of the steps as they are.
+- Card payment: the amount is set by the server, a verified payment approves
+  the request exactly once, a wrong amount goes to manual review.
+- /admin/adhd-payments, the calendar event of a booking (fund, MOXO, payment
+  lines) and the referral reminder for MOXO through Maccabi.
+
+## Requested change (owner, 2026-12-06)
+- Add only the choice of MOXO stages to the booking page.
+- Paying families: the MOXO tick in the price table became three choices:
+  no MOXO test (chosen at first, as before), both stages (+₪944) or the first
+  stage alone (+₪472). The total follows the choice: ₪1,416, ₪2,360 or
+  ₪1,888. The choice is sent with the card request and with the proof, the
+  server sets the amount from it, and it is kept with the request
+  (adhd_payment_requests.moxo_stages; null without MOXO and for earlier
+  requests, which paid for both stages).
+- Maccabi families without Maccabi Sheli who ask for MOXO: the note explains
+  the two stages and the family may mark which it wants (optional, nothing is
+  charged on the page; the secretary arranges payment as before). The choice
+  is written in the calendar event for the staff.
+- /admin/adhd-payments and the calendar event state the stages.
+- One additive migration, 20261206160000_adhd_payment_moxo_stages.sql (one
+  nullable column with two allowed values, only together with MOXO). It must
+  be applied before the deploy: the page, the card flow and the admin page
+  read and write the column.
+- A page loaded before the deploy sends no stages and is priced for both, as
+  before.
+- Unchanged: the price of the assessment and of the follow-up visit, the
+  payment methods, the Maccabi route, /moxo and /pay.
+
+## Checked (2026-12-06)
+- tsc; test:upay (the migration on a real Postgres: first stage ₪1,888 and
+  its description at UPAY, switching the stages retires the earlier attempt,
+  a verified ₪1,888 approves a first-stage request and never a request for
+  both stages, an earlier request without stages is approved at ₪2,360, the
+  column refuses other values and stages without MOXO); test:moxo-referral
+  (calendar lines per fund and choice); test:booking, test:sarah-moxo.
+- Disconnected preview with synthetic data, phone width, he/ar/en: three
+  choices with no MOXO chosen at first, the MOXO line and the total follow
+  the choice, arrow keys move inside the group, the card request and the
+  proof carry the choice, the Maccabi box shows the two optional choices, no
+  horizontal overflow.
+- Not checked: the live page, a real card payment of ₪1,888, a real booking
+  that writes the stages to the calendar.
+
 # MOXO through Maccabi is not free: ₪27.10 for Maccabi Sheli members (2026-12-06)
 
 ## Existing flows that must keep working

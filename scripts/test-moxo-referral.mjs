@@ -25,7 +25,17 @@ test('calendar event: the referral reminder appears only for a MOXO test request
   assert.equal(fundLines('adhd', { fund: 'maccabi', maccabiSheli: true, moxo: true }, 'assessment'),
     `קופה: מכבי (מכבי שלי)\nמבדק MOXO: מבוקש\n${reminder}\nתשלום: העברת כרטיס מכבי בביקור\n`);
   assert.equal(fundLines('adhd', { fund: 'maccabi', maccabiSheli: false, moxo: true }, 'assessment'),
-    `קופה: מכבי (ללא מכבי שלי)\nמבדק MOXO: מבוקש — ללא מכבי שלי: בתשלום 944 ₪\n${reminder}\nתשלום: העברת כרטיס מכבי בביקור\n`);
+    `קופה: מכבי (ללא מכבי שלי)\nמבדק MOXO: מבוקש — ללא מכבי שלי: בתשלום, 944 ₪ לשני השלבים או 472 ₪ לשלב הראשון בלבד (השלבים לא נבחרו)\n${reminder}\nתשלום: העברת כרטיס מכבי בביקור\n`);
+  // Two stages: the family's choice and its price are written for the staff.
+  assert.equal(fundLines('adhd', { fund: 'maccabi', maccabiSheli: false, moxo: true, moxoStages: 'first' }, 'assessment'),
+    `קופה: מכבי (ללא מכבי שלי)\nמבדק MOXO: מבוקש — ללא מכבי שלי: שלב ראשון בלבד, בתשלום 472 ₪\n${reminder}\nתשלום: העברת כרטיס מכבי בביקור\n`);
+  assert.equal(fundLines('adhd', { fund: 'maccabi', maccabiSheli: false, moxo: true, moxoStages: 'both' }, 'assessment'),
+    `קופה: מכבי (ללא מכבי שלי)\nמבדק MOXO: מבוקש — ללא מכבי שלי: שני השלבים, בתשלום 944 ₪\n${reminder}\nתשלום: העברת כרטיס מכבי בביקור\n`);
+  assert.equal(fundLines('adhd', { fund: 'maccabi', maccabiSheli: true, moxo: true, moxoStages: 'first' }, 'assessment'),
+    `קופה: מכבי (מכבי שלי)\nמבדק MOXO: מבוקש\n${reminder}\nתשלום: העברת כרטיס מכבי בביקור\n`);
+  assert.equal(fundLines('adhd', { fund: 'clalit', moxo: true, moxoStages: 'first' }, 'assessment'), 'קופה: כללית\nמבדק MOXO: מבוקש — שלב ראשון בלבד\nתשלום: שולם מראש — אסמכתה אושרה בפאנל\n');
+  assert.equal(fundLines('adhd', { fund: 'clalit', moxo: true, moxoStages: 'both' }, 'assessment'), 'קופה: כללית\nמבדק MOXO: מבוקש — שני השלבים\nתשלום: שולם מראש — אסמכתה אושרה בפאנל\n');
+  assert.equal(fundLines('adhd', { fund: 'clalit', moxo: false, moxoStages: 'first' }, 'assessment'), 'קופה: כללית\nמבדק MOXO: לא מבוקש\nתשלום: שולם מראש — אסמכתה אושרה בפאנל\n');
   // Unchanged lines everywhere else.
   assert.equal(fundLines('adhd', { fund: 'maccabi', maccabiSheli: true, moxo: false }, 'assessment'), 'קופה: מכבי (מכבי שלי)\nמבדק MOXO: לא מבוקש\nתשלום: העברת כרטיס מכבי בביקור\n');
   assert.equal(fundLines('adhd', { fund: 'maccabi', maccabiSheli: true, moxo: true }, 'followup'), 'קופה: מכבי (מכבי שלי)\nתשלום: העברת כרטיס מכבי בביקור\n');
@@ -63,7 +73,7 @@ test('MOXO through Maccabi is not free: Maccabi Sheli members pay 27.10 at the t
     const copy = paymentCopy[language];
     assert.ok(copy.moxoSheliPrice.includes('27.10'), `${language}: the Maccabi Sheli price`);
     assert.ok(!free.test(copy.moxoSheliPrice) && !free.test(copy.moxoMaccabiNote), `${language}: nothing on the booking page calls the test free`);
-    assert.ok(copy.moxoMaccabiNote.includes('944'), `${language}: the full price without Maccabi Sheli stays`);
+    assert.ok(copy.moxoBothPaid.includes('944') && copy.moxoFirstPaid.includes('472'), `${language}: the full prices without Maccabi Sheli stay, on the two choices`);
   }
   const booking = fs.readFileSync('components/booking/BookingPage.tsx', 'utf8');
   assert.match(booking, /moxo && <p className=\{styles\.muted\}>\{p\.moxoSheliPrice\}\{!sheli && ` \$\{p\.moxoMaccabiNote\}`\}<\/p>/, 'the price is shown with and without Maccabi Sheli');

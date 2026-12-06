@@ -8,12 +8,14 @@ import { ADMIN_HIDDEN_STATUSES, loadCardDetails, loadRecentCardAttempts } from '
 
 export const dynamic = 'force-dynamic';
 const STATUS: Record<string, string> = { pending: 'ממתין לאימות', approved: 'אושר — נשלח קישור לקביעת תור', booked: 'אושר ונקבע תור', rejected: 'נדחה', card_review: 'תשלום בכרטיס: נדרשת בדיקה' };
+/** A request made before the stage choice existed has no stages and paid for both. */
+const moxoLabel = (moxo: boolean, stages: string | null) => !moxo ? '' : stages === 'first' ? ' + MOXO (שלב ראשון בלבד)' : stages === 'both' ? ' + MOXO (שני השלבים)' : ' + MOXO';
 
 export default async function Page() {
   const staff = await getCurrentStaff();
   if (!staff) redirect('/admin/login');
   if (!['admin', 'assistant'].includes(staff.role)) return <section className="card"><h1 className="text-2xl font-bold text-teal-800">אימות תשלומים לקשב</h1><p className="mt-2">הדף זמין למנהל ולמזכירות בלבד.</p></section>;
-  const cols = 'id,visit_type,fund,moxo,amount_ils,payment_method,child_name,child_id,parent_name,phone,status,review_note,created_at,reviewed_at,booked_at,booking_token_expires_at';
+  const cols = 'id,visit_type,fund,moxo,moxo_stages,amount_ils,payment_method,child_name,child_id,parent_name,phone,status,review_note,created_at,reviewed_at,booked_at,booking_token_expires_at';
   const base = () => getSupabaseAdmin().from('adhd_payment_requests').select(cols).not('status', 'in', `(${ADMIN_HIDDEN_STATUSES.join(',')})`);
   // Rows waiting for staff are fetched on their own, so an old one (e.g. a late card payment) is never pushed out by newer rows.
   const [w, rest] = await Promise.all([
@@ -41,7 +43,7 @@ export default async function Page() {
         : STATUS[x.status] ?? x.status;
       return <div key={x.id} className={`card space-y-2 ${waiting(x.status) ? 'border-amber-400' : ''}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-lg font-bold">{x.child_name || (card ? '(נמחק)' : '')} · {x.visit_type === 'assessment' ? 'אבחון קשב וריכוז' : 'מעקב קשב וריכוז'}{x.moxo ? ' + MOXO' : ''}</h2>
+        <h2 className="text-lg font-bold">{x.child_name || (card ? '(נמחק)' : '')} · {x.visit_type === 'assessment' ? 'אבחון קשב וריכוז' : 'מעקב קשב וריכוז'}{moxoLabel(x.moxo, x.moxo_stages)}</h2>
         <span className={`rounded-full px-3 py-1 text-sm font-bold ${waiting(x.status) || linkExpired ? 'bg-amber-100 text-amber-900' : x.status === 'rejected' ? 'bg-red-50 text-red-800' : 'bg-emerald-50 text-emerald-800'}`}>{status}</span>
       </div>
       <p className="text-sm tabular-nums">קופה: <b>{FUND_HE[x.fund as keyof typeof FUND_HE]}</b> · סכום: <b>{x.amount_ils ? `${x.amount_ils.toLocaleString('en-US')} ₪` : 'מעקב — לפי המזכירות'}</b> · אמצעי: <b>{card ? labels.adminCard : x.payment_method === 'bit' ? 'ביט' : 'העברה בנקאית'}</b></p>
@@ -63,7 +65,7 @@ export default async function Page() {
       <p className="text-sm text-slate-600">ניסיונות משבעת הימים האחרונים. תשלום שיאומת יופיע ברשימה הראשית.</p>
       {attempts.map(x => <div key={x.id} className="space-y-2 rounded-xl border p-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="font-bold">{x.childName || '(נמחק)'} · {x.visitType === 'assessment' ? 'אבחון קשב וריכוז' : 'מעקב קשב וריכוז'}{x.moxo ? ' + MOXO' : ''}</h2>
+          <h2 className="font-bold">{x.childName || '(נמחק)'} · {x.visitType === 'assessment' ? 'אבחון קשב וריכוז' : 'מעקב קשב וריכוז'}{moxoLabel(x.moxo, x.moxoStages)}</h2>
           <span className="rounded-full bg-slate-100 px-3 py-1 text-sm text-slate-700">{x.status === 'awaiting_card' ? labels.adminAwaitingCard : labels.adminUnpaid}</span>
         </div>
         <p className="text-sm tabular-nums">{fmt(x.createdAt)} · {x.amount != null ? `${x.amount.toLocaleString('en-US')} ₪ · ` : ''}<bdi dir="ltr">{x.card.reference}</bdi></p>

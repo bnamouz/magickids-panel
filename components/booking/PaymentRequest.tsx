@@ -3,10 +3,10 @@ import { track } from '@/lib/analytics/client';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { BookingLanguage } from '@/lib/booking/copy';
 import { cardPaymentCopy, paymentCopy } from '@/lib/booking/payment-copy';
-import { FOLLOWUP_PRICE, PAYMENT, PRICES, withVat } from '@/lib/booking/payments';
+import { FOLLOWUP_PRICE, PAYMENT, PRICES, moxoPrice as moxoPriceFor, withVat, type MoxoStages } from '@/lib/booking/payments';
 import styles from './booking.module.css';
 
-export type CardPrices = { assessment: number; assessmentMoxo: number; followup: number | null };
+export type CardPrices = { assessment: number; assessmentMoxo: number; assessmentMoxoFirst: number; followup: number | null };
 type PaymentMethod = 'card' | 'bank' | 'bit';
 type Props = { language: BookingLanguage; visitType: 'assessment' | 'followup'; fund: 'clalit' | 'meuhedet' | 'leumit' | 'private'; labels: { child: string; patientId: string; parent: string; phone: string; institute: string }; cardEnabled?: boolean; cardPrices?: CardPrices | null; initialMethod?: PaymentMethod | null };
 const fmt = (n: number) => n.toLocaleString('en-US');
@@ -39,7 +39,9 @@ function submitHostedPayment(result: unknown) {
 export default function PaymentRequest({ language, visitType, fund, labels, cardEnabled = false, cardPrices, initialMethod = null }: Props) {
   const p = paymentCopy[language];
   const c = cardPaymentCopy[language];
-  const [moxo, setMoxo] = useState(false);
+  // MOXO is optional: none, both stages, or the first stage alone.
+  const [moxoChoice, setMoxoChoice] = useState<'none' | MoxoStages>('none');
+  const moxo = moxoChoice !== 'none';
   const [method, setMethod] = useState<PaymentMethod | null>(initialMethod);
   const [sending, setSending] = useState(false), [error, setError] = useState(''), [done, setDone] = useState('');
   const busy = useRef(false);
@@ -48,9 +50,9 @@ export default function PaymentRequest({ language, visitType, fund, labels, card
   const enabled = cardEnabled && !!cardPrices && (visitType !== 'followup' || cardPrices.followup !== null);
   const card = enabled && method === 'card';
   const assessment = enabled ? cardPrices.assessment : withVat(PRICES.assessment);
-  const moxoPrice = enabled ? cardPrices.assessmentMoxo - cardPrices.assessment : withVat(PRICES.moxo);
+  const moxoPrice = !moxo ? 0 : enabled ? (moxoChoice === 'first' ? cardPrices.assessmentMoxoFirst : cardPrices.assessmentMoxo) - cardPrices.assessment : moxoPriceFor(moxoChoice);
   const followup = enabled ? cardPrices.followup : FOLLOWUP_PRICE === null ? null : withVat(FOLLOWUP_PRICE);
-  const total = assessment + (moxo ? moxoPrice : 0);
+  const total = assessment + moxoPrice;
   const charge = visitType === 'assessment' ? total : followup;
   const cardError = error === 'rate_limited' ? c.errors.card_rate_limited : error === 'card_unavailable' ? c.errors.card_unavailable : c.errors.card_failed;
   useEffect(() => {
@@ -84,7 +86,7 @@ export default function PaymentRequest({ language, visitType, fund, labels, card
         const r = await fetch('/api/booking/adhd/payment/card', {
           method: 'POST', cache: 'no-store', signal: request.signal, headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            visitType, fund, moxo: visitType === 'assessment' && moxo,
+            visitType, fund, moxo: visitType === 'assessment' && moxo, ...(visitType === 'assessment' && moxo ? { moxoStages: moxoChoice } : {}),
             childName: text('childName'), childId: text('childId'), parentName: text('parentName'),
             phone: text('phone'), language, consent: true, website: text('website'),
           }),
@@ -104,7 +106,7 @@ export default function PaymentRequest({ language, visitType, fund, labels, card
     const file = data.get('proof');
     if (!(file instanceof File) || !file.size) { setError('invalid_proof'); return; }
     if (file.size > 5 * 1024 * 1024) { setError('too_large'); return; }
-    data.set('visitType', visitType); data.set('fund', fund); data.set('moxo', String(visitType === 'assessment' && moxo)); data.set('language', language);
+    data.set('visitType', visitType); data.set('fund', fund); data.set('moxo', String(visitType === 'assessment' && moxo)); if (visitType === 'assessment' && moxo) data.set('moxoStages', moxoChoice); data.set('language', language);
     if (enabled && method) data.set('method', method);
     data.set('consent', data.get('consent') === 'on' ? 'true' : 'false');
     busy.current = true;
@@ -131,7 +133,13 @@ export default function PaymentRequest({ language, visitType, fund, labels, card
     {visitType === 'assessment' ? <>
       <table className={styles.priceTable}><tbody>
         <tr><td>{p.priceAssessment}</td><td>{tablePrice(assessment)}</td></tr>
-        <tr><td><label className={styles.moxoPick}><input type="checkbox" checked={moxo} disabled={enabled ? sending : undefined} onChange={e => setMoxo(e.target.checked)} /><span>{p.priceMoxo}<small>{p.moxoOptional}</small></span></label></td><td>{moxo ? tablePrice(moxoPrice) : '—'}</td></tr>
+        <tr><td><fieldset className={styles.moxoStages} disabled={sending}>
+          <legend>{p.priceMoxo}<small>{p.moxoOptional}</small></legend>
+          {(['none', 'both', 'first'] as const).map(option => <label key={option}>
+            <input type="radio" name="moxo-choice" checked={moxoChoice === option} onChange={() => setMoxoChoice(option)} />
+            <span>{option === 'none' ? p.moxoNone : option === 'both' ? p.moxoBoth : p.moxoFirst}</span>
+          </label>)}
+        </fieldset></td><td>{moxo ? tablePrice(moxoPrice) : '—'}</td></tr>
         <tr className={styles.total}><td>{p.total}</td><td>{tablePrice(total)}</td></tr>
       </tbody></table>
       <p className={styles.muted}>{p.vatNote}</p>

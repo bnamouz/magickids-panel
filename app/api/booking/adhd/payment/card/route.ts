@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { CardError, createCardCheckout, normalizePhone } from '@/lib/payments/adhd-card';
+import { MOXO_STAGES } from '@/lib/booking/payments';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -12,6 +13,8 @@ const schema = z.object({
   visitType: z.enum(['assessment', 'followup']),
   fund: z.enum(['clalit', 'meuhedet', 'leumit', 'private']),
   moxo: z.boolean(),
+  // Absent from pages loaded before the choice existed: those add both stages, as before.
+  moxoStages: z.enum(MOXO_STAGES).default('both'),
   childName: name, childId: z.string().trim().regex(/^[0-9]{9}$/).refine(v => v !== '000000000'),
   parentName: name, phone: z.string().trim().regex(/^[+\d() .-]{7,25}$/),
   language: z.enum(['he', 'ar', 'en']).default('ar'),

@@ -9,7 +9,7 @@
  */
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { getSupabaseAdmin } from '@/lib/supabase';
-import { amountFor } from '@/lib/booking/payments';
+import { amountFor, type MoxoStages } from '@/lib/booking/payments';
 import { approveRequest, resumeApprovalNotice } from '@/lib/booking/adhd-approval';
 import { isPaymentReference, toAgorot, upayConfig } from '@/lib/payments/upay';
 import { createPayment, hostedForm, verifyPayment, type UpayPaymentRow, type VerifyOutcome } from '@/lib/payments/upay-service';
@@ -27,7 +27,7 @@ export function adhdCardClientConfig(env: Env = process.env) {
   if (!parentCardEnabled(env)) return { cardEnabled: false, cardPrices: null } as const;
   return {
     cardEnabled: true,
-    cardPrices: { assessment: amountFor('assessment', false) as number, assessmentMoxo: amountFor('assessment', true) as number, followup: amountFor('followup', false) },
+    cardPrices: { assessment: amountFor('assessment', false) as number, assessmentMoxo: amountFor('assessment', true) as number, assessmentMoxoFirst: amountFor('assessment', true, 'first') as number, followup: amountFor('followup', false) },
   } as const;
 }
 
@@ -45,9 +45,10 @@ export const CARD_LIMITS = {
   ipPer10Min: 5, ipPerDay: 20, phonePerHour: 4, phonePerDay: 8, childPerHour: 4, childPerDay: 8, pairPerHour: 3, pairPerDay: 6, globalPerHour: 100,
 } as const;
 
-export const CARD_DESCRIPTION: Record<'assessment' | 'assessmentMoxo' | 'followup', string> = {
+export const CARD_DESCRIPTION: Record<'assessment' | 'assessmentMoxo' | 'assessmentMoxoFirst' | 'followup', string> = {
   assessment: 'אבחון קשב וריכוז – מכון ילדי הקסם',
   assessmentMoxo: 'אבחון קשב וריכוז ו-MOXO – מכון ילדי הקסם',
+  assessmentMoxoFirst: 'אבחון קשב וריכוז ו-MOXO שלב ראשון – מכון ילדי הקסם',
   followup: 'ביקור מעקב קשב וריכוז – מכון ילדי הקסם',
 };
 
@@ -56,13 +57,13 @@ export class CardError extends Error {
 }
 
 export type CardInput = {
-  visitType: 'assessment' | 'followup'; fund: 'clalit' | 'meuhedet' | 'leumit' | 'private'; moxo: boolean;
+  visitType: 'assessment' | 'followup'; fund: 'clalit' | 'meuhedet' | 'leumit' | 'private'; moxo: boolean; moxoStages?: MoxoStages;
   childName: string; childId: string; parentName: string; phone: string; language: 'he' | 'ar' | 'en';
 };
 
 const hmac = (secret: string, v: string) => createHmac('sha256', secret).update(v).digest('hex');
 const upayLang = (l: string) => (l === 'en' ? 'EN' : 'HE') as 'HE' | 'EN';
-const descriptionFor = (visitType: string, moxo: boolean) => CARD_DESCRIPTION[visitType === 'followup' ? 'followup' : moxo ? 'assessmentMoxo' : 'assessment'];
+const descriptionFor = (visitType: string, moxo: boolean, stages: MoxoStages | null) => CARD_DESCRIPTION[visitType === 'followup' ? 'followup' : !moxo ? 'assessment' : stages === 'first' ? 'assessmentMoxoFirst' : 'assessmentMoxo'];
 
 /** Normalised E.164 phone (same rules as the proof route); null when invalid. */
 export function normalizePhone(raw: string) {
@@ -111,20 +112,21 @@ export async function createCardCheckout(b: CardInput, ctx: { ip: string; baseUr
   if (!parentCardEnabled()) throw new CardError('card_unavailable', 409);
   const now = ctx.now ?? new Date();
   const moxo = b.visitType === 'assessment' && b.moxo;
-  const amount = amountFor(b.visitType, moxo);
+  const stages: MoxoStages | null = moxo ? b.moxoStages ?? 'both' : null;
+  const amount = amountFor(b.visitType, moxo, stages);
   if (amount === null || !Number.isInteger(amount) || amount <= 0) throw new CardError('card_unavailable', 409);
   const phone = normalizePhone(b.phone);
   if (!phone) throw new CardError('invalid_body', 400);
   const ipHash = hmac(ctx.secret, `card-ip:${ctx.ip || 'unknown'}`);
   const keys = bucketKeys(ctx.secret, phone, b.childId);
   const pairHash = keys.pair.slice(5);
-  const description = descriptionFor(b.visitType, moxo);
+  const description = descriptionFor(b.visitType, moxo, stages);
   await takeIngress(ipHash, keys);
 
   for (let round = 0; round < 3; round++) {
-    const prev = await db().from(REQ).select('id,upay_payment_id,fund,visit_type,moxo,amount_ils,created_at').eq('status', 'awaiting_card').eq('card_pair_hash', pairHash).limit(1);
+    const prev = await db().from(REQ).select('id,upay_payment_id,fund,visit_type,moxo,moxo_stages,amount_ils,created_at').eq('status', 'awaiting_card').eq('card_pair_hash', pairHash).limit(1);
     if (prev.error) throw new CardError('unavailable', 503);
-    const p = prev.data?.[0] as { id: string; upay_payment_id: string | null; fund: string; visit_type: string; moxo: boolean; amount_ils: number | null; created_at: string } | undefined;
+    const p = prev.data?.[0] as { id: string; upay_payment_id: string | null; fund: string; visit_type: string; moxo: boolean; moxo_stages: MoxoStages | null; amount_ils: number | null; created_at: string } | undefined;
     if (p) {
       if (!p.upay_payment_id) {
         // Another request is still creating its UPAY row; an attempt left unlinked past the grace is recovered or dropped.
@@ -136,7 +138,7 @@ export async function createCardCheckout(b: CardInput, ctx: { ip: string; baseUr
       if (pay.error || !pay.data) throw new CardError('unavailable', 503);
       const row = pay.data as UpayPaymentRow;
       if (row.status === 'paid' || row.status === 'mismatch') { await fulfillCardPayment(row, now); continue; }
-      const same = p.visit_type === b.visitType && p.moxo === moxo && p.fund === b.fund && p.amount_ils === amount;
+      const same = p.visit_type === b.visitType && p.moxo === moxo && (p.moxo_stages ?? (p.moxo ? 'both' : null)) === stages && p.fund === b.fund && p.amount_ils === amount;
       if (same && row.purpose === 'adhd_payment' && row.target_id === p.id && toAgorot(row.expected_amount) === amount * 100) {
         const f = hostedForm({ reference: row.reference, amount, description, baseUrl: ctx.baseUrl, lang: upayLang(b.language) });
         return { action: f.action, fields: f.fields, reference: row.reference, reused: true };
@@ -147,7 +149,7 @@ export async function createCardCheckout(b: CardInput, ctx: { ip: string; baseUr
     }
     const id = randomUUID();
     const ins = await db().from(REQ).insert({
-      id, visit_type: b.visitType, fund: b.fund, moxo, amount_ils: amount, payment_method: 'card', child_name: b.childName, child_id: b.childId,
+      id, visit_type: b.visitType, fund: b.fund, moxo, moxo_stages: stages, amount_ils: amount, payment_method: 'card', child_name: b.childName, child_id: b.childId,
       parent_name: b.parentName, phone, language: b.language, proof_path: null, proof_type: null, status: 'awaiting_card', ip_hash: ipHash, card_pair_hash: pairHash,
     });
     if (ins.error?.code === '23505') continue; // a concurrent submit won; take its checkout
@@ -183,7 +185,7 @@ async function recoverUnlinked(r: { id: string }, now: Date) {
 }
 
 type ReqRow = {
-  id: string; status: string; payment_method: string; visit_type: 'assessment' | 'followup'; moxo: boolean; amount_ils: number | null; language: string; phone: string;
+  id: string; status: string; payment_method: string; visit_type: 'assessment' | 'followup'; moxo: boolean; moxo_stages: MoxoStages | null; amount_ils: number | null; language: string; phone: string;
   child_name: string; upay_payment_id: string | null; card_approved_at: string | null; card_notify_state: string | null; card_notify_claimed_at: string | null;
   booking_token_hash: string | null; created_at: string; card_notify_id: string | null; card_notify_token: string | null; card_redacted_at: string | null;
 };
@@ -250,7 +252,7 @@ async function fulfillInner(pay: Pick<UpayPaymentRow, 'id' | 'purpose' | 'status
   // Personal fields already removed by retention: there is no phone to send a link to; staff decide.
   if (r.card_redacted_at) return toReview();
   // The amount snapshot must still match the server price for this visit, and the UPAY row's expected amount.
-  const price = amountFor(r.visit_type, r.visit_type === 'assessment' && r.moxo);
+  const price = amountFor(r.visit_type, r.visit_type === 'assessment' && r.moxo, r.moxo_stages);
   if (price === null || r.amount_ils !== price || toAgorot(pay.expected_amount) !== price * 100) return toReview();
   // Approval, outbox id and sealed link are written in one conditional update; the send can then be resumed after a crash.
   const a = await approveRequest(r, {
@@ -320,12 +322,12 @@ export async function loadCardDetails(ids: string[]): Promise<Record<string, Car
 
 /** Admin: unfinished card attempts of the last 7 days (hidden from the main queue). */
 export async function loadRecentCardAttempts(now = new Date()) {
-  const r = await db().from(REQ).select('id,status,visit_type,moxo,amount_ils,child_name,created_at').eq('payment_method', 'card').in('status', ['awaiting_card', 'card_expired'])
+  const r = await db().from(REQ).select('id,status,visit_type,moxo,moxo_stages,amount_ils,child_name,created_at').eq('payment_method', 'card').in('status', ['awaiting_card', 'card_expired'])
     .gt('created_at', new Date(now.getTime() - 7 * 864e5).toISOString()).order('created_at', { ascending: false }).limit(50);
-  const rows = (r.data ?? []) as Pick<ReqRow, 'id' | 'status' | 'visit_type' | 'moxo' | 'amount_ils' | 'child_name' | 'created_at'>[];
+  const rows = (r.data ?? []) as Pick<ReqRow, 'id' | 'status' | 'visit_type' | 'moxo' | 'moxo_stages' | 'amount_ils' | 'child_name' | 'created_at'>[];
   const details = await loadCardDetails(rows.map((x) => x.id));
   return rows.filter((x) => details[x.id]).map((x) => ({
-    id: x.id, status: x.status as 'awaiting_card' | 'card_expired', visitType: x.visit_type, moxo: x.moxo, amount: x.amount_ils, childName: x.child_name, createdAt: x.created_at, card: details[x.id],
+    id: x.id, status: x.status as 'awaiting_card' | 'card_expired', visitType: x.visit_type, moxo: x.moxo, moxoStages: x.moxo_stages, amount: x.amount_ils, childName: x.child_name, createdAt: x.created_at, card: details[x.id],
   }));
 }
 
