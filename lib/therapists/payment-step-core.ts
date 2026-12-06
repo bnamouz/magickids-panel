@@ -6,7 +6,8 @@ export const paymentStepEnabled = () => process.env.TREATMENT_PAYMENT_STEP_ENABL
 /** Rooms, room occupancy, follow-up sessions and "session finished". */
 export const seriesEnabled = () => paymentStepEnabled() || process.env.TREATMENT_SERIES_ENABLED === '1';
 
-export const HOLD_MS = 24 * 3600_000;
+/** The parents have 48 hours from the moment the therapist set the time to choose how to pay. */
+export const HOLD_MS = 48 * 3600_000;
 /** An appointment that starts sooner than this is confirmed at once (payment at the session). */
 export const MIN_LEAD_MS = 3 * 3600_000;
 const BEFORE_START_MS = 3600_000;
@@ -95,6 +96,14 @@ export function paymentStepMessage(i: MessageInput & { price: number; deadline: 
     `לשאלות השיבו להודעה זו או התקשרו ${INSTITUTE_PHONE}.`,
   ].join('\n');
 }
+/** Sent to the parents when the hold ran out without a choice: the appointment is cancelled. */
+export function holdExpiredMessage(i: Omit<MessageInput, 'duration'>) {
+  return [
+    `שלום ${i.contactName},`,
+    `התור שנשמר עבורכם למפגש ${i.label} עם ${i.therapistFirst} במכון ילדי הקסם עבור ${i.patientName}, ${fmtDate(i.scheduledAt)} בשעה ${fmtTime(i.scheduledAt)}, בוטל, כי לא נבחר אמצעי תשלום עד המועד האחרון.`,
+    `לתיאום מועד חדש השיבו להודעה זו או התקשרו ${INSTITUTE_PHONE}.`,
+  ].join('\n');
+}
 /** Sent once the payment step is complete and the appointment is in the calendar. */
 export function confirmedMessage(i: MessageInput & { plan: Pick<PlanSummary, 'method' | 'share' | 'price' | 'paid' | 'balance' | 'manual'>; address: string; map: string; cancelBlock: string | null }) {
   const p = i.plan;
@@ -126,6 +135,6 @@ export function balanceMessage(i: Pick<MessageInput, 'contactName' | 'patientNam
 }
 /** History labels of system/parent hold releases (shown in the therapist's diary and to staff). */
 export const HOLD_REASON_LABELS: Record<string, string> = {
-  payment_hold_expired: 'המועד שוחרר: ההורה לא בחר אמצעי תשלום בזמן',
+  payment_hold_expired: 'התור בוטל: ההורים לא בחרו אמצעי תשלום בזמן',
   payment_declined: 'המועד שוחרר: ההורה סימן שהמועד אינו מתאים',
 };
