@@ -789,8 +789,8 @@ evaluation; the manager can edit the case page.
   ElevenLabs only by `npm run agents:push` after a merge).
 - Text only: no database change, nothing is charged by the pages, no new
   payment type. The staff send the card link as they do today.
-- Not decided here: whether the ₪27.10 is per stage or for the whole test;
-  the texts say "for the test".
+- Decided 2026-12-06 (Dr. Namouz): the ₪27.10 applies only to Maccabi Sheli
+  members and covers both stages together; the texts now say so.
 
 ## Checked (2026-12-06)
 - tsc; test:moxo-referral (no surface calls the test free, each states

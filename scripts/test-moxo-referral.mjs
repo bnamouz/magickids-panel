@@ -68,10 +68,13 @@ test('MOXO request form: the referral box explains the Maccabi requirement in th
 
 test('MOXO through Maccabi is not free: Maccabi Sheli members pay 27.10 at the test, said on every surface', () => {
   const free = /ללא תשלום|חינם|ללא עלות|مجان|\bfree\b|no charge/i;
+  // The 27.10 is one charge for both stages, never per stage.
+  const both = /27\.10 ₪ לשני השלבים יחד|27\.10 ₪ للمرحلتين معًا|₪27\.10 for both stages together/;
   const { paymentCopy } = compile('lib/booking/payment-copy.ts');
   for (const language of ['he', 'ar', 'en']) {
     const copy = paymentCopy[language];
     assert.ok(copy.moxoSheliPrice.includes('27.10'), `${language}: the Maccabi Sheli price`);
+    assert.match(copy.moxoSheliPrice, both, `${language}: one charge for both stages`);
     assert.ok(!free.test(copy.moxoSheliPrice) && !free.test(copy.moxoMaccabiNote), `${language}: nothing on the booking page calls the test free`);
     assert.ok(copy.moxoBothPaid.includes('944') && copy.moxoFirstPaid.includes('472'), `${language}: the full prices without Maccabi Sheli stay, on the two choices`);
   }
@@ -80,10 +83,11 @@ test('MOXO through Maccabi is not free: Maccabi Sheli members pay 27.10 at the t
   const form = fs.readFileSync('components/moxo/RequestForm.tsx', 'utf8');
   const why = [...form.matchAll(/sheliWhy:'([^']*)'/g)].map(m => m[1]);
   assert.equal(why.length, 3);
-  for (const text of why) { assert.ok(text.includes('27.10') && text.includes('944') && text.includes('472'), text); assert.ok(!free.test(text), text); }
+  for (const text of why) { assert.ok(text.includes('27.10') && text.includes('944') && text.includes('472'), text); assert.ok(!free.test(text), text); assert.match(text, both, text); }
   for (const file of ['agents/sarah/prompt.md', 'lib/institute-wa/reply.ts']) {
     const text = fs.readFileSync(file, 'utf8');
     assert.ok(text.includes('27.10 ₪'), `${file}: the Maccabi Sheli price`);
+    assert.ok(text.split('\n').some(l => l.includes('27.10 ₪') && l.includes('לשני השלבים יחד')), `${file}: one charge for both stages`);
     for (const line of text.split('\n').filter(l => /MOXO|המבדק/.test(l))) assert.ok(!/ללא תשלום|חינם|ללא עלות/.test(line), `${file}: ${line.slice(0, 60)}`);
   }
 });
