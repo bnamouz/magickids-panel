@@ -153,7 +153,11 @@ test('the staff dialog sends one message per click and never repeats an unclear 
   // The sender list is drawn in the shared order (institute first) and every opening of the dialog starts on the institute number.
   assert.ok(dialog.includes('{MOXO_UPDATE_SENDERS.map(option => <option key={option} value={option}>{senderName(option)}</option>)}'));
   assert.ok(dialog.includes('useState<MoxoUpdateSender>(MOXO_UPDATE_SENDERS[0])') && dialog.includes('setSender(MOXO_UPDATE_SENDERS[0]);'));
-  assert.ok(dialog.includes('disabled={busy || locked} onChange={e => { setSender('));
+  // The sender is chosen in the same row as the send button and leaves the screen together with it once a message went out.
+  const row = dialog.slice(dialog.indexOf('data-moxo-send-row'));
+  assert.ok(row.indexOf('data-moxo-sender') > 0 && row.indexOf('data-moxo-sender') < row.indexOf('className="btn-primary"'), 'the sender list sits in the send row, before the button');
+  assert.equal(dialog.split('data-moxo-sender').length - 1, 1, 'one sender list in the dialog');
+  assert.ok(row.includes('{!locked && <label') && row.includes('{!locked && <button'));
   assert.ok(dialog.includes("if (data.error === 'send_uncertain') setLocked(true);"));
   assert.ok(dialog.includes('{!locked && <button'));
   assert.equal(dialog.split('crypto.randomUUID()').length - 1, 1, 'one id per opened dialog, kept across retries');

@@ -693,7 +693,9 @@ evaluation; the manager can edit the case page.
   otherwise ₪944 for both stages or ₪472 for the first stage alone; payment
   does not book an appointment; no instruction to start, stop or change
   medication. The same facts are in the WhatsApp bot's knowledge.
-- /admin/moxo update dialog: a "sender number" list. The institute number
+- /admin/moxo update dialog: a "sender number" list in the same row as the
+  send button, so the one dialog holds the reply, the text and the number it
+  leaves from. The institute number
   054-402-0043 is first and is chosen every time the dialog opens; the
   doctor's number 050-995-5137 and the pediatric clinic number 054-349-6656
   can be picked instead. The chosen number is verified before sending and is

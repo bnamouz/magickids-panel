@@ -13,7 +13,7 @@ export type MoxoUpdateKey = typeof MOXO_UPDATE_KEYS[number];
 export const MOXO_UPDATE_SENDERS = ['institute', 'doctor', 'clinic'] as const;
 export type MoxoUpdateSender = typeof MOXO_UPDATE_SENDERS[number];
 export const MOXO_UPDATE_SENDER_INFO: Record<MoxoUpdateSender, { label: string; local: string }> = {
-  institute: { label: 'וואטסאפ המכון', local: '054-402-0043' },
+  institute: { label: 'מספר המכון', local: '054-402-0043' },
   doctor: { label: 'המספר של ד״ר נמוז', local: '050-995-5137' },
   clinic: { label: 'מספר מרפאת הילדים', local: '054-349-6656' },
 };

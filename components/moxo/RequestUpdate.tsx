@@ -17,6 +17,7 @@ const failure = (error: string, sender: MoxoUpdateSender) => error === 'send_unc
 /**
  * Staff → whoever asked for the MOXO test, on WhatsApp. The institute number is the first choice and the default;
  * the staff member may pick the doctor's or the pediatric clinic's number instead.
+ * The number is chosen in the same row as the send button, in the one dialog, so the sender is in view at the moment of sending.
  * A ready reply fills the editor; the staff member reads it, may change it, and sends one message per click.
  */
 export default function RequestUpdate({ id, contactName, patientName, phone, language, suggested }: { id: string; contactName: string; patientName: string; phone: string; language: MoxoUpdateLanguage; suggested: MoxoUpdateKey }) {
@@ -46,10 +47,6 @@ export default function RequestUpdate({ id, contactName, patientName, phone, lan
       <form onSubmit={send} className="card w-full max-w-xl space-y-4">
         <h2 className="text-xl font-bold text-slate-800">עדכון בוואטסאפ · {patientName}</h2>
         <p className="text-sm text-slate-600">אל {contactName} <span dir="ltr" className="font-mono">{phone}</span> · הודעה אחת בכל שליחה.</p>
-        <label className="block font-semibold">מספר שולח
-          <select value={sender} disabled={busy || locked} onChange={e => { setSender(e.target.value as MoxoUpdateSender); setStatus(null); }} className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-normal" data-moxo-sender>
-            {MOXO_UPDATE_SENDERS.map(option => <option key={option} value={option}>{senderName(option)}</option>)}
-          </select></label>
         <fieldset className="space-y-2" disabled={busy || locked}><legend className="font-semibold">תשובה מוכנה</legend>
           {MOXO_UPDATE_KEYS.map(option => <label key={option} className="flex gap-3"><input type="radio" name="template" value={option} checked={key === option} onChange={() => fill(option, lang)} /><span>{MOXO_UPDATE_LABELS[option]}</span></label>)}
         </fieldset>
@@ -61,7 +58,12 @@ export default function RequestUpdate({ id, contactName, patientName, phone, lan
           <textarea dir="auto" required minLength={2} maxLength={1000} rows={16} value={text} disabled={busy || locked} onChange={e => setText(e.target.value)} className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-normal" /></label>
         {lang !== 'he' && key !== 'free' && <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-700"><span className="font-semibold">הנוסח המוכן בעברית, לעיון: </span>{moxoUpdateText(key, 'he', names)}</p>}
         {status && <p role={status.bad ? 'alert' : 'status'} className={`text-sm font-bold ${status.bad ? 'text-red-700' : 'text-teal-800'}`}>{status.text}</p>}
-        <div className="flex flex-wrap gap-3">
+        {/* The number and the send button are one step: the message leaves from the number shown beside the button. */}
+        <div className="flex flex-wrap items-end gap-3" data-moxo-send-row>
+          {!locked && <label className="block min-w-[15rem] flex-1 font-semibold">מספר שולח
+            <select value={sender} disabled={busy} onChange={e => { setSender(e.target.value as MoxoUpdateSender); setStatus(null); }} className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-normal" data-moxo-sender>
+              {MOXO_UPDATE_SENDERS.map(option => <option key={option} value={option}>{senderName(option)}</option>)}
+            </select></label>}
           {!locked && <button disabled={busy || text.trim().length < 2} className="btn-primary">{busy ? 'שולח…' : 'שליחה'}</button>}
           <button type="button" className="btn-ghost" onClick={() => { setOpen(false); if (locked && status && !status.bad) location.reload(); }}>סגירה</button>
         </div>
