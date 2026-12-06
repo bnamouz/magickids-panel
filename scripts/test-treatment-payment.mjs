@@ -434,6 +434,11 @@ test('deadline: holds are released only when due; an open or just-captured card 
   const change = await one('select * from treatment_request_changes where request_id=$1', [due.id]);
   assert.equal(change.reason, 'payment_hold_expired'); assert.equal(change.actor, 'system');
   assert.ok(mails.some(m => m.body.includes('בוטל, כי ההורים לא השלימו את קביעת התור')));
+  // The parents get one WhatsApp from the institute number about the cancelled appointment.
+  const told = sent.filter(s => s.key.startsWith('therapy-hold-expired:'));
+  assert.equal(told.length, 1); assert.equal(told[0].sender, 'institute'); assert.equal(told[0].phone, (await row(due.id)).phone);
+  assert.ok(told[0].text.includes('בוטל, כי לא נבחר אמצעי תשלום עד המועד האחרון') && told[0].text.includes('לתיאום מועד חדש'));
+  assert.ok(!/https?:\/\//.test(told[0].text), 'no link: the old personal link no longer confirms anything');
   assert.equal((await plan(fresh.id)).status, 'awaiting');
   assert.equal((await plan(paying.id)).status, 'awaiting', 'a checkout opened minutes ago keeps the time');
   assert.equal((await plan(captured.id)).status, 'confirmed', 'a capture found at the deadline confirms instead of releasing');

@@ -15,7 +15,7 @@ import { cancelUrlOrNull } from '@/lib/booking/cancel-tokens';
 import { cancelBlock } from '@/lib/booking/cancel-copy';
 import { hashLinkToken, linkCheckout, newLinkToken, parentPayEnabled, settleStage3, type Link } from '@/lib/payments/stage3';
 import { verifyPayment, type UpayPaymentRow } from '@/lib/payments/upay-service';
-import { balanceMessage, confirmedMessage, effectiveDeadline, holdDeadline, paymentStepMessage, planUrl, summarize, validPlanToken,
+import { balanceMessage, confirmedMessage, effectiveDeadline, holdDeadline, holdExpiredMessage, paymentStepMessage, planUrl, summarize, validPlanToken,
   type PlanRow, type PlanSummary } from './payment-step-core';
 
 const db = () => getSupabaseAdmin();
@@ -200,6 +200,9 @@ async function release(requestId: string, reason: 'payment_hold_expired' | 'paym
   const request = before.data as Req | null;
   // An event exists only when the time was moved after an earlier confirmation; the regular sync removes it.
   if (request?.calendar_event_id) await syncTreatment(requestId).catch(() => 'failed');
+  // The parents are told once, from the institute number, that the appointment was cancelled. Not when they declined the time themselves.
+  if (reason === 'payment_hold_expired' && request?.scheduled_at && request.phone)
+    await notifyOnce(`therapy-hold-expired:${changeId}`, request.phone, holdExpiredMessage(await messageContext(request)), { sender: 'institute' }).catch(() => 'unknown');
   const t = request ? await therapistOf(request) : null;
   if (t && request?.scheduled_at) {
     // A hold that ran out is a cancelled appointment: the parents did not finish the booking by choosing how to pay.

@@ -96,6 +96,14 @@ export function paymentStepMessage(i: MessageInput & { price: number; deadline: 
     `לשאלות השיבו להודעה זו או התקשרו ${INSTITUTE_PHONE}.`,
   ].join('\n');
 }
+/** Sent to the parents when the hold ran out without a choice: the appointment is cancelled. */
+export function holdExpiredMessage(i: Omit<MessageInput, 'duration'>) {
+  return [
+    `שלום ${i.contactName},`,
+    `התור שנשמר עבורכם למפגש ${i.label} עם ${i.therapistFirst} במכון ילדי הקסם עבור ${i.patientName}, ${fmtDate(i.scheduledAt)} בשעה ${fmtTime(i.scheduledAt)}, בוטל, כי לא נבחר אמצעי תשלום עד המועד האחרון.`,
+    `לתיאום מועד חדש השיבו להודעה זו או התקשרו ${INSTITUTE_PHONE}.`,
+  ].join('\n');
+}
 /** Sent once the payment step is complete and the appointment is in the calendar. */
 export function confirmedMessage(i: MessageInput & { plan: Pick<PlanSummary, 'method' | 'share' | 'price' | 'paid' | 'balance' | 'manual'>; address: string; map: string; cancelBlock: string | null }) {
   const p = i.plan;
