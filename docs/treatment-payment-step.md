@@ -26,8 +26,9 @@ Requires `BOOKING_HASH_SECRET` (personal links) and the migration `2026120215000
 
 ## Rules
 
-- **Hold**: 24 hours, never later than one hour before the session. A session that starts in under three hours is confirmed at once, without a payment step.
-- **Expired hold**: released when a staff or parent page next touches the data (there is no frequent scheduler). The request returns to the therapist's list and the therapist gets an email (no patient details beyond the time); the parents get no message.
+- **Hold**: 48 hours from the moment the therapist set the time, never later than one hour before the session. A session that starts in under three hours is confirmed at once, without a payment step.
+- **Expired hold**: released when a staff or parent page next touches the data (there is no frequent scheduler). The appointment is cancelled, the request returns to the therapist's list and the therapist gets an email saying the parents did not complete the booking (no patient details beyond the time); the parents get no message.
+- **Parents are told too**: when a hold expires the parents get one WhatsApp from the institute number saying the appointment was cancelled because no payment method was chosen in time, and how to arrange a new time. It carries no link. It is not sent when the parents themselves marked the time as unsuitable. Like the release itself, it goes out when a page next touches the data, so it can arrive some time after the deadline.
 - **Parent declines the time** on the page: same release, with the reason "payment_declined".
 - **Price**: the catalogue price is binding. The therapist types a price (whole shekels, ₪1–5,000) only when the catalogue has none.
 - **Deposit**: 20% rounded to a whole shekel.

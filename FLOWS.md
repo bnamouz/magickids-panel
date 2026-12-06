@@ -704,7 +704,7 @@ evaluation; the manager can edit the case page.
 - No database change. The endpoint accepts `sender` (institute by default),
   so a page loaded before the deploy keeps sending from the institute number.
 - Unchanged: the ADHD booking page copy (still ₪944 only), the home MOXO
-  test, the doctor-requests WhatsApp dialog (doctor/clinic numbers).
+  test, the doctor-requests WhatsApp dialog (doctor/clinic/institute numbers).
 
 ## Checked (2026-12-06)
 - tsc; test:moxo-update (sender order and numbers, each listed sender reaches
