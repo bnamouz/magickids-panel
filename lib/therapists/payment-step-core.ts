@@ -6,7 +6,8 @@ export const paymentStepEnabled = () => process.env.TREATMENT_PAYMENT_STEP_ENABL
 /** Rooms, room occupancy, follow-up sessions and "session finished". */
 export const seriesEnabled = () => paymentStepEnabled() || process.env.TREATMENT_SERIES_ENABLED === '1';
 
-export const HOLD_MS = 24 * 3600_000;
+/** The parents have 48 hours from the moment the therapist set the time to choose how to pay. */
+export const HOLD_MS = 48 * 3600_000;
 /** An appointment that starts sooner than this is confirmed at once (payment at the session). */
 export const MIN_LEAD_MS = 3 * 3600_000;
 const BEFORE_START_MS = 3600_000;
@@ -126,6 +127,6 @@ export function balanceMessage(i: Pick<MessageInput, 'contactName' | 'patientNam
 }
 /** History labels of system/parent hold releases (shown in the therapist's diary and to staff). */
 export const HOLD_REASON_LABELS: Record<string, string> = {
-  payment_hold_expired: 'המועד שוחרר: ההורה לא בחר אמצעי תשלום בזמן',
+  payment_hold_expired: 'התור בוטל: ההורים לא בחרו אמצעי תשלום בזמן',
   payment_declined: 'המועד שוחרר: ההורה סימן שהמועד אינו מתאים',
 };

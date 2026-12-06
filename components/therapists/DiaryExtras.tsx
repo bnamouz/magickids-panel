@@ -43,7 +43,7 @@ const messageState: Record<string, string> = { accepted: 'הודעת התשלו�
 /** One line on the payment state of an appointment. */
 export function paymentText(p: Payment) {
   if (p.review) return 'תשלום בכרטיס אשראי נמצא בבדיקת צוות המכון';
-  if (p.status === 'awaiting') return `ההורים יכולים לבחור אמצעי תשלום עד ${stamp(p.deadline)}. אם לא יבחרו, המועד ישוחרר.`;
+  if (p.status === 'awaiting') return `ההורים יכולים לבחור אמצעי תשלום עד ${stamp(p.deadline)}. אם לא יבחרו, התור יבוטל ותישלח אליך הודעה במייל.`;
   if (p.status !== 'confirmed') return '';
   if (p.manual) return `תשלום: סוכם מול צוות המכון · ${p.price} ₪` + (p.cash_received ? ' · התקבל במזומן' : '');
   if (p.method === 'cash') return `תשלום: ${p.price} ₪ במזומן` + (p.cash_received ? ' · התקבל' : p.completed ? ' · טרם סומן שהתקבל' : ' במפגש');

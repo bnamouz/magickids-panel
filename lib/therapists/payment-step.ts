@@ -202,9 +202,14 @@ async function release(requestId: string, reason: 'payment_hold_expired' | 'paym
   if (request?.calendar_event_id) await syncTreatment(requestId).catch(() => 'failed');
   const t = request ? await therapistOf(request) : null;
   if (t && request?.scheduled_at) {
-    const why = reason === 'payment_declined' ? 'ההורים סימנו שהמועד אינו מתאים להם' : 'ההורים לא בחרו אמצעי תשלום בזמן';
-    await emailOnce(`treatment-hold-released:${changeId}`, t.email, 'מועד שנשמר שוחרר — ילדי הקסם',
-      `שלום ${t.name},\nהמועד שנשמר ל${whenHe(request.scheduled_at)} שוחרר, כי ${why}. הפנייה נשארה ברשימה שלך לתיאום מועד חדש.\n${await therapistPortalLink(t)}\nהקישור אישי, אין להעבירו לאחרים.`).catch(() => null);
+    // A hold that ran out is a cancelled appointment: the parents did not finish the booking by choosing how to pay.
+    const expired = reason === 'payment_hold_expired';
+    const subject = expired ? 'התור בוטל: ההורים לא השלימו את קביעת התור — ילדי הקסם' : 'מועד שנשמר שוחרר — ילדי הקסם';
+    const what = expired
+      ? `התור שנשמר ל${whenHe(request.scheduled_at)} בוטל, כי ההורים לא השלימו את קביעת התור: הם לא בחרו אמצעי תשלום עד המועד האחרון.`
+      : `המועד שנשמר ל${whenHe(request.scheduled_at)} שוחרר, כי ההורים סימנו שהמועד אינו מתאים להם.`;
+    await emailOnce(`treatment-hold-released:${changeId}`, t.email, subject,
+      `שלום ${t.name},\n${what} הפנייה נשארה ברשימה שלך לתיאום מועד חדש.\n${await therapistPortalLink(t)}\nהקישור אישי, אין להעבירו לאחרים.`).catch(() => null);
   }
   return 'released';
 }
