@@ -195,7 +195,7 @@ export default function BookingPage({ clinic, initialLanguage, cardEnabled = fal
             {fund === 'maccabi' && <div className={styles.fundNote}><p>{p.maccabiNote}</p>
               <label><input type="checkbox" checked={sheli} onChange={e => setSheli(e.target.checked)} />{p.sheli}</label>
               {visitType === 'assessment' && <label><input type="checkbox" checked={moxo} onChange={e => setMoxo(e.target.checked)} />{p.moxoAsk}</label>}
-              {visitType === 'assessment' && moxo && !sheli && <p className={styles.muted}>{p.moxoMaccabiNote}</p>}
+              {visitType === 'assessment' && moxo && <p className={styles.muted}>{p.moxoSheliPrice}{!sheli && ` ${p.moxoMaccabiNote}`}</p>}
               {visitType === 'assessment' && moxo && moxoReferral}
             </div>}
           </>}</>}

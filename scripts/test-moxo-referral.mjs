@@ -55,3 +55,25 @@ test('MOXO request form: the referral box explains the Maccabi requirement in th
   for (const text of ['חובה לצרף בטופס את ההפניה מהרופא המפנה. לפי ההפניה נבדוק אם קיימת זכאות לביצוע המבדק דרך מכבי שלי. ההפניה צריכה להיות בתוקף.', 'مكابي شيلي. يجب أن تكون الإحالة سارية المفعول.', 'through Maccabi Sheli. The referral must still be valid.']) assert.ok(form.includes(text), text);
   assert.ok(form.includes('{referral.maccabi}'));
 });
+
+test('MOXO through Maccabi is not free: Maccabi Sheli members pay 27.10 at the test, said on every surface', () => {
+  const free = /ללא תשלום|חינם|ללא עלות|مجان|\bfree\b|no charge/i;
+  const { paymentCopy } = compile('lib/booking/payment-copy.ts');
+  for (const language of ['he', 'ar', 'en']) {
+    const copy = paymentCopy[language];
+    assert.ok(copy.moxoSheliPrice.includes('27.10'), `${language}: the Maccabi Sheli price`);
+    assert.ok(!free.test(copy.moxoSheliPrice) && !free.test(copy.moxoMaccabiNote), `${language}: nothing on the booking page calls the test free`);
+    assert.ok(copy.moxoMaccabiNote.includes('944'), `${language}: the full price without Maccabi Sheli stays`);
+  }
+  const booking = fs.readFileSync('components/booking/BookingPage.tsx', 'utf8');
+  assert.match(booking, /moxo && <p className=\{styles\.muted\}>\{p\.moxoSheliPrice\}\{!sheli && ` \$\{p\.moxoMaccabiNote\}`\}<\/p>/, 'the price is shown with and without Maccabi Sheli');
+  const form = fs.readFileSync('components/moxo/RequestForm.tsx', 'utf8');
+  const why = [...form.matchAll(/sheliWhy:'([^']*)'/g)].map(m => m[1]);
+  assert.equal(why.length, 3);
+  for (const text of why) { assert.ok(text.includes('27.10') && text.includes('944') && text.includes('472'), text); assert.ok(!free.test(text), text); }
+  for (const file of ['agents/sarah/prompt.md', 'lib/institute-wa/reply.ts']) {
+    const text = fs.readFileSync(file, 'utf8');
+    assert.ok(text.includes('27.10 ₪'), `${file}: the Maccabi Sheli price`);
+    for (const line of text.split('\n').filter(l => /MOXO|המבדק/.test(l))) assert.ok(!/ללא תשלום|חינם|ללא עלות/.test(line), `${file}: ${line.slice(0, 60)}`);
+  }
+});
