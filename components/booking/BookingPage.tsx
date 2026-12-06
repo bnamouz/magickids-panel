@@ -197,8 +197,8 @@ export default function BookingPage({ clinic, initialLanguage, cardEnabled = fal
             {fund === 'maccabi' && <div className={styles.fundNote}><p>{p.maccabiNote}</p>
               <label><input type="checkbox" checked={sheli} onChange={e => setSheli(e.target.checked)} />{p.sheli}</label>
               {visitType === 'assessment' && <label><input type="checkbox" checked={moxo} onChange={e => setMoxo(e.target.checked)} />{p.moxoAsk}</label>}
-              {visitType === 'assessment' && moxo && !sheli && <><p className={styles.muted}>{p.moxoMaccabiNote}</p>
-                <fieldset className={styles.moxoStages} disabled={sending || uncertain}><legend>{p.moxoStagesAsk}</legend>
+              {visitType === 'assessment' && moxo && <p className={styles.muted}>{p.moxoSheliPrice}{!sheli && ` ${p.moxoMaccabiNote}`}</p>}
+              {visitType === 'assessment' && moxo && !sheli && <><fieldset className={styles.moxoStages} disabled={sending || uncertain}><legend>{p.moxoStagesAsk}</legend>
                   {(['both', 'first'] as const).map(option => <label key={option}><input type="radio" name="moxo-stages" checked={moxoStages === option} onChange={() => setMoxoStages(option)} /><span>{option === 'both' ? p.moxoBothPaid : p.moxoFirstPaid}</span></label>)}
                 </fieldset></>}
               {visitType === 'assessment' && moxo && moxoReferral}

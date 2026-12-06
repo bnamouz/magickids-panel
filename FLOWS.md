@@ -769,3 +769,31 @@ evaluation; the manager can edit the case page.
   horizontal overflow.
 - Not checked: the live page, a real card payment of ₪1,888, a real booking
   that writes the stages to the calendar.
+
+# MOXO through Maccabi is not free: ₪27.10 for Maccabi Sheli members (2026-12-06)
+
+## Existing flows that must keep working
+- Everything listed under "MOXO: two stages, ₪472 for the first stage alone"
+  and "MOXO: Sarah's answers for the two stages" above.
+
+## Requested change (owner, 2026-12-06)
+- Correction by the owner: through Maccabi the MOXO test is not free. A
+  Maccabi Sheli member with a valid referral pays ₪27.10 for the test, at the
+  institute or by credit card through a link received at the time of the
+  test. Without Maccabi Sheli the test stays at full price (₪944 both stages,
+  ₪472 the first stage alone).
+- Every text that called the test free now states the ₪27.10: the "why we
+  ask" line on /moxo and the label of the "no" answer ("full price"), the
+  Maccabi box on /book/adhd (the price is now shown with and without Maccabi
+  Sheli), the WhatsApp bot's knowledge and Sarah's prompt (pushed to
+  ElevenLabs only by `npm run agents:push` after a merge).
+- Text only: no database change, nothing is charged by the pages, no new
+  payment type. The staff send the card link as they do today.
+- Not decided here: whether the ₪27.10 is per stage or for the whole test;
+  the texts say "for the test".
+
+## Checked (2026-12-06)
+- tsc; test:moxo-referral (no surface calls the test free, each states
+  ₪27.10 and the full prices), test:sarah-moxo, test:moxo-update,
+  test:moxo-referral-upload, test:institute-wa, test:booking.
+- Not checked: the live pages, a live call with Sarah, a live bot answer.

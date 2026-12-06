@@ -2,7 +2,7 @@ import type { BookingLanguage } from './copy';
 
 export const paymentCopy: Record<BookingLanguage, {
   fundTitle: string; fundHint: string; funds: Record<'maccabi' | 'clalit' | 'meuhedet' | 'leumit' | 'private', string>;
-  maccabiNote: string; sheli: string; moxoAsk: string; moxoMaccabiNote: string; moxoStagesAsk: string; moxoBothPaid: string; moxoFirstPaid: string; moxoReferral: string; moxoReferralAction: string; moxoReferralMessage: string; changeFund: string;
+  maccabiNote: string; sheli: string; moxoAsk: string; moxoSheliPrice: string; moxoMaccabiNote: string; moxoStagesAsk: string; moxoBothPaid: string; moxoFirstPaid: string; moxoReferral: string; moxoReferralAction: string; moxoReferralMessage: string; changeFund: string;
   paidTitle: string; paidIntro: string; priceAssessment: string; priceMoxo: string; vatNote: string; total: string; followupPrice: string; priceFollowup: string; moxoOptional: string; moxoNone: string; moxoBoth: string; moxoFirst: string;
   methods: string; bank: string; bankAccount: string; beneficiary: string; bit: string; bitTo: string; cardSoon: string; transferNote: string;
   method: string; proof: string; submit: string; sending: string; received: string; receivedText: string; paidReady: string; intakeNeeded: string; openFile: string; consent: string; currency: string;
@@ -13,7 +13,8 @@ export const paymentCopy: Record<BookingLanguage, {
     funds: { maccabi: 'מכבי', clalit: 'כללית', meuhedet: 'מאוחדת', leumit: 'לאומית', private: 'פרטי / ללא קופה' },
     maccabiNote: 'מטופלי מכבי: אין תשלום מראש. התשלום מתבצע בהעברת כרטיס מכבי של הילד/ה בעת הביקור במרפאה.',
     sheli: 'יש לילד/ה ביטוח מכבי שלי', moxoAsk: 'מבקשים גם מבדק MOXO (מבדק ממוחשב לקשב)',
-    moxoMaccabiNote: 'מבדק MOXO ללא תשלום רק לחברי מכבי שלי. המבדק מתבצע בשני שלבים: שלב ראשון ללא תרופה ושלב שני עם תרופה. בלי מכבי שלי המבדק בתשלום, והמזכירות תתאם איתכם את התשלום לפני הביקור.',
+    moxoSheliPrice: 'לחברי מכבי שלי מבדק MOXO בתשלום של 27.10 ₪, שמשלמים במכון או בכרטיס אשראי בקישור שמקבלים בעת ביצוע המבדק.',
+    moxoMaccabiNote: 'המבדק מתבצע בשני שלבים: שלב ראשון ללא תרופה ושלב שני עם תרופה. בלי מכבי שלי המבדק בתשלום מלא, והמזכירות תתאם איתכם את התשלום לפני הביקור.',
     moxoStagesAsk: 'איזה מבדק מבקשים?', moxoBothPaid: 'שני השלבים: 944 ₪ (800 ₪ + מע״מ)', moxoFirstPaid: 'שלב ראשון בלבד, ללא תרופה: 472 ₪ (400 ₪ + מע״מ)',
     moxoReferral: 'מבדק MOXO דרך מכבי: יש לשלוח למכון את ההפניה מהרופא המפנה. לפי ההפניה נבדוק אם קיימת זכאות לביצוע המבדק דרך מכבי שלי. ההפניה צריכה להיות בתוקף.',
     moxoReferralAction: 'שליחת ההפניה ב־WhatsApp',
@@ -44,7 +45,8 @@ export const paymentCopy: Record<BookingLanguage, {
     funds: { maccabi: 'مكابي', clalit: 'كلاليت', meuhedet: 'مئوحيدت', leumit: 'لئوميت', private: 'خاص / بدون صندوق' },
     maccabiNote: 'لمؤمَّني مكابي: لا يوجد دفع مسبق. يتم الدفع بتمرير بطاقة مكابي الخاصة بالطفل/ة عند الزيارة في العيادة.',
     sheli: 'لدى الطفل/ة تأمين مكابي شيلي', moxoAsk: 'نطلب أيضًا فحص MOXO (فحص محوسب للانتباه)',
-    moxoMaccabiNote: 'فحص MOXO مجاني فقط لأعضاء مكابي شيلي. فحص MOXO يُجرى على مرحلتين: المرحلة الأولى بدون دواء والمرحلة الثانية مع دواء. بدون مكابي شيلي الفحص مدفوع، وستنسّق معكم السكرتارية الدفع قبل الزيارة.',
+    moxoSheliPrice: 'لأعضاء مكابي شيلي تكلفة فحص MOXO 27.10 ₪، تُدفع في المعهد أو ببطاقة الائتمان عبر رابط تستلمونه عند إجراء الفحص.',
+    moxoMaccabiNote: 'الفحص يُجرى على مرحلتين: المرحلة الأولى بدون دواء والمرحلة الثانية مع دواء. بدون مكابي شيلي الفحص بتكلفة كاملة، وستنسّق معكم السكرتارية الدفع قبل الزيارة.',
     moxoStagesAsk: 'أي فحص تطلبون؟', moxoBothPaid: 'المرحلتان: 944 ₪ (800 ₪ + ضريبة القيمة المضافة)', moxoFirstPaid: 'المرحلة الأولى فقط، بدون دواء: 472 ₪ (400 ₪ + ضريبة القيمة المضافة)',
     moxoReferral: 'فحص MOXO عن طريق مكابي: يجب إرسال الإحالة من الطبيب المُحيل إلى المعهد. بحسب الإحالة نفحص إن كان هناك استحقاق لإجراء الفحص عن طريق مكابي شيلي. يجب أن تكون الإحالة سارية المفعول.',
     moxoReferralAction: 'إرسال الإحالة عبر واتساب',
@@ -75,7 +77,8 @@ export const paymentCopy: Record<BookingLanguage, {
     funds: { maccabi: 'Maccabi', clalit: 'Clalit', meuhedet: 'Meuhedet', leumit: 'Leumit', private: 'Private / no fund' },
     maccabiNote: "Maccabi patients: no advance payment. Payment is made by swiping the child's Maccabi card at the clinic visit.",
     sheli: 'The child has Maccabi Sheli', moxoAsk: 'We also want a MOXO test (computerized attention test)',
-    moxoMaccabiNote: 'The MOXO test is free only for Maccabi Sheli members. The test is done in two stages: stage one without medication and stage two with medication. Without Maccabi Sheli the test is paid, and the secretary will arrange payment with you before the visit.',
+    moxoSheliPrice: 'For Maccabi Sheli members the MOXO test costs ₪27.10, paid at the institute or by credit card through a link you receive at the time of the test.',
+    moxoMaccabiNote: 'The test is done in two stages: stage one without medication and stage two with medication. Without Maccabi Sheli the test is at full price, and the secretary will arrange payment with you before the visit.',
     moxoStagesAsk: 'Which test are you requesting?', moxoBothPaid: 'Both stages: ₪944 (₪800 + VAT)', moxoFirstPaid: 'Stage one only, without medication: ₪472 (₪400 + VAT)',
     moxoReferral: 'MOXO test through Maccabi: please send the institute the referral from the referring physician. We use it to check whether the test can be done through Maccabi Sheli. The referral must still be valid.',
     moxoReferralAction: 'Send the referral on WhatsApp',
