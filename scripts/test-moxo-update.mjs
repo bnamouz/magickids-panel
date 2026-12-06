@@ -33,7 +33,8 @@ test('every ready reply exists in three languages, names the family and fits one
       const text = moxoUpdateText(key, language, names);
       assert.ok(text.includes('Synthetic parent') && text.includes('Synthetic child'), `${key}/${language}`);
       assert.ok(text.includes('MOXO'));
-      assert.ok(text.trim().length >= 2 && text.length <= 700, `${key}/${language} length ${text.length}`);
+      // The staff dialog and the endpoint take up to 1000 characters.
+      assert.ok(text.trim().length >= 2 && text.length <= 900, `${key}/${language} length ${text.length}`);
       assert.ok(!/undefined|\{|\}/.test(text), `${key}/${language}`);
       // Written without hyphens, as in the appointment confirmation: a hyphenated number is reordered inside Arabic text.
       if (key !== 'free') assert.ok(text.endsWith(' 0544020043.'), `${key}/${language}`);
@@ -41,20 +42,26 @@ test('every ready reply exists in three languages, names the family and fits one
   }
 });
 
-test('the "no Maccabi Sheli" reply states the full price and leads to the payment page in the family language', () => {
+test('the "no Maccabi Sheli" reply explains the two stages, states both prices and leads to the matching payment page in the family language', () => {
   assert.equal(moxoPayLink('he'), 'https://app.magickidsinstitute.com/pay?service=clinic_moxo');
   assert.equal(moxoPayLink('ar'), 'https://app.magickidsinstitute.com/pay?service=clinic_moxo&lang=ar');
+  assert.equal(moxoPayLink('he', 'first'), 'https://app.magickidsinstitute.com/pay?service=clinic_moxo_first');
+  assert.equal(moxoPayLink('en', 'first'), 'https://app.magickidsinstitute.com/pay?service=clinic_moxo_first&lang=en');
   const he = moxoUpdateText('not_eligible', 'he', names), ar = moxoUpdateText('not_eligible', 'ar', names), en = moxoUpdateText('not_eligible', 'en', names);
-  assert.ok(he.includes('לפי מערכות מכבי אין זכאות') && he.includes('מכבי שלי') && he.includes('עלות המבדק מלאה: 944 ₪'));
-  assert.ok(ar.includes('مكابي شيلي') && ar.includes('944 ₪'));
-  assert.ok(en.includes('Maccabi Sheli') && en.includes('₪944'));
+  assert.ok(he.includes('לפי מערכות מכבי אין זכאות') && he.includes('מכבי שלי') && he.includes('המבדק בתשלום מלא'));
+  assert.ok(he.includes('1. שלב ראשון: מבדק ללא תרופה.\n2. שלב שני: מבדק עם תרופה.'));
+  assert.ok(he.includes('- שני השלבים: 944 ₪ (800 ₪ + מע״מ).\n- שלב ראשון בלבד, ללא תרופה: 472 ₪ (400 ₪ + מע״מ).'));
+  assert.ok(ar.includes('مكابي شيلي') && ar.includes('- المرحلتان معًا: 944 ₪') && ar.includes('- المرحلة الأولى فقط، بدون دواء: 472 ₪'));
+  assert.ok(en.includes('Maccabi Sheli') && en.includes('- Both stages: ₪944') && en.includes('- Stage one only, without medication: ₪472'));
   for (const [language, text] of [['he', he], ['ar', ar], ['en', en]]) {
     // The link stands on its own line, so no punctuation ever becomes part of the address.
     assert.ok(text.includes(`\n${moxoPayLink(language)}\n`), language);
+    assert.ok(text.includes(`\n${moxoPayLink(language, 'first')}\n`), language);
     assert.ok(!/[?&](name|phone|id)=/.test(text), 'no personal details in the link');
   }
-  // The price in the message is the price the payment page charges.
-  assert.equal(compile('lib/payments/stage3.ts', { '@/lib/supabase': {}, 'next/server': {} }).FIXED_AGOROT.clinic_moxo, 94400);
+  // The prices in the message are the prices the payment page charges.
+  const fixed = compile('lib/payments/stage3.ts', { '@/lib/supabase': {}, 'next/server': {} }).FIXED_AGOROT;
+  assert.equal(fixed.clinic_moxo, 94400); assert.equal(fixed.clinic_moxo_first, 47200);
 });
 
 function harness({ state = 'accepted', phone = '+972500000123' } = {}) {
@@ -121,20 +128,30 @@ test('the staff dialog sends one message per click and never repeats an unclear 
   assert.equal(dialog.split('crypto.randomUUID()').length - 1, 1, 'one id per opened dialog, kept across retries');
   const page = read('app/admin/moxo/page.tsx');
   assert.ok(page.includes('await requireStaff()'));
-  assert.ok(page.includes("eq('category','clinic_moxo').not('paid_at','is',null)"));
+  assert.ok(page.includes("in('category',['clinic_moxo','clinic_moxo_first']).not('paid_at','is',null)"));
+  assert.ok(page.includes("row.stages==='first'") && page.includes("payment.category==='clinic_moxo_first'"));
   assert.ok(page.includes("suggested={row.via_maccabi?(row.referral_path?'in_review':'need_referral'):paidFor(row)?'paid':'not_eligible'}"));
 });
 
-test('the request form asks about Maccabi Sheli in three languages and sends a full-price request on to the payment page', () => {
+test('the request form asks about Maccabi Sheli and the stages in three languages and sends a paid request on to the matching payment page', () => {
   const form = read('components/moxo/RequestForm.tsx');
   for (const price of ['944 ₪ (800 ₪ + מע״מ)', '944 ₪ (800 ₪ + ضريبة القيمة المضافة)', '₪944 (₪800 + VAT)']) assert.ok(form.includes(price), price);
+  for (const price of ['472 ₪ (400 ₪ + מע״מ)', '472 ₪ (400 ₪ + ضريبة القيمة المضافة)', '₪472 (₪400 + VAT)']) assert.ok(form.includes(price), price);
+  for (const key of [',stagesQuestion:', ',stagesWhy:', ',stagesBoth:', ',stagesFirst:', ',payNoteBoth:', ',payNoteFirst:']) assert.equal(form.split(key).length - 1, 3, key);
+  // The stages are asked only of a paying family, and the answer travels with the request.
+  assert.match(form, /sheli==='no'&&<fieldset[^>]*data-stages>/);
+  assert.match(form, /name="stages" type="radio" required value=\{option\}/);
+  assert.ok(form.includes("if(sheli==='no'&&stages)data.set('stages',stages);"));
   assert.ok(form.includes("if(sheli==='no'){"));
   assert.ok(form.includes('saveMoxoPayPrefill('));
   assert.ok(form.includes('location.assign(payUrl)'));
   const pay = read('components/payments/ParentCheckout.tsx');
-  assert.ok(pay.includes("const categories = ['home_moxo', 'clinic_moxo', 'therapy',"));
-  assert.ok(pay.includes("category === 'home_moxo' || category === 'clinic_moxo'"));
-  assert.ok(pay.includes("if (initialService === 'clinic_moxo') setPrefill(readMoxoPayPrefill());"));
+  assert.ok(pay.includes("const categories = ['home_moxo', 'clinic_moxo', 'clinic_moxo_first', 'therapy',"));
+  assert.ok(pay.includes("category === 'home_moxo' || category === 'clinic_moxo' || category === 'clinic_moxo_first'"));
+  assert.ok(pay.includes("if (initialService && fromMoxoRequest(initialService)) setPrefill(readMoxoPayPrefill());"));
+  assert.ok(pay.includes("category === 'clinic_moxo_first' ? t.moxoFirstAmount : t.moxoAmount"));
   const copy = read('components/payments/parent-checkout-copy.ts');
   assert.equal(copy.split('clinic_moxo:').length - 1, 3);
+  assert.equal(copy.split('clinic_moxo_first:').length - 1, 3);
+  assert.equal(copy.split('moxoFirstAmount:').length - 1, 3);
 });

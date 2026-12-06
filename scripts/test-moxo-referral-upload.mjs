@@ -80,11 +80,12 @@ before(async () => {
   await pg.query("select submit_identified_moxo($1,'Earlier child','Earlier parent','+972500000001','he',null,null,'123456782')", ['00000000-0000-4000-8000-000000000001']);
   await pg.exec(fs.readFileSync(path.join(root, 'supabase/migrations/20261124120000_moxo_referral_upload.sql'), 'utf8'));
   await pg.exec(fs.readFileSync(path.join(root, 'supabase/migrations/20261124140000_moxo_via_maccabi.sql'), 'utf8'));
+  await pg.exec(fs.readFileSync(path.join(root, 'supabase/migrations/20261206120100_moxo_request_stages.sql'), 'utf8'));
 });
 
 test('the migration is additive and keeps the referral columns consistent', async () => {
   const earlier = await row('00000000-0000-4000-8000-000000000001');
-  assert.equal(earlier.status, 'pending'); assert.equal(earlier.via_maccabi, false); assert.equal(earlier.referral_path, null); assert.equal(earlier.referral_type, null); assert.equal(earlier.referral_uploaded_at, null);
+  assert.equal(earlier.status, 'pending'); assert.equal(earlier.via_maccabi, false); assert.equal(earlier.stages, null); assert.equal(earlier.referral_path, null); assert.equal(earlier.referral_type, null); assert.equal(earlier.referral_uploaded_at, null);
   await assert.rejects(pg.query("update moxo_requests set referral_path='moxo/x/referral.pdf' where id=$1", [earlier.id]), /moxo_requests_referral_complete/);
   await assert.rejects(pg.query("update moxo_requests set referral_path='moxo/x/referral.gif',referral_type='image/gif',referral_uploaded_at=now() where id=$1", [earlier.id]), /referral_type/);
 });
@@ -114,6 +115,20 @@ test('through Maccabi the referral is mandatory: without it nothing is saved', a
   const saved = await row(d.id); assert.equal(saved.via_maccabi, true); assert.equal(saved.referral_path, `moxo/${d.id}/referral.pdf`);
   // A request that does not ask through Maccabi stays unmarked, with or without a file.
   const plain = details({ via_maccabi: 'false' }); assert.equal((await route.POST(multipart(plain, { bytes: PDF }))).status, 200); assert.equal((await row(plain.id)).via_maccabi, false);
+});
+
+test('a paid request keeps the stages the family asked for; through Maccabi the choice is not kept', async () => {
+  const db = makeDb(), route = publicRoute(db);
+  for (const stages of ['both', 'first']) {
+    const d = details({ stages }); assert.equal((await route.POST(multipart(d))).status, 200);
+    const saved = await row(d.id); assert.equal(saved.stages, stages); assert.equal(saved.via_maccabi, false);
+  }
+  const plain = details(); assert.equal((await route.POST(multipart(plain))).status, 200); assert.equal((await row(plain.id)).stages, null);
+  const maccabi = details({ via_maccabi: 'true', stages: 'first' }); assert.equal((await route.POST(multipart(maccabi, { bytes: PDF }))).status, 200);
+  const marked = await row(maccabi.id); assert.equal(marked.via_maccabi, true); assert.equal(marked.stages, null);
+  // Anything else is refused before the request is saved, and the table itself holds the same rule.
+  const bad = details({ stages: 'second' }); assert.equal((await route.POST(multipart(bad))).status, 400); assert.equal(await row(bad.id), undefined);
+  await assert.rejects(pg.query("update moxo_requests set stages='second' where id=$1", [plain.id]), /stages/);
 });
 
 test('the type is read from the file itself, not from its name', async () => {
@@ -193,9 +208,9 @@ test('the form offers the file in three languages and sends it with the request'
   assert.match(form, /name="maccabi_sheli" type="radio" required value=\{answer\}/);
   assert.ok(form.includes("const maccabi=sheli==='yes'"));
   assert.ok(form.includes("data.set('via_maccabi',maccabi?'true':'false')"));
-  assert.ok(form.includes("`/pay?service=clinic_moxo&lang=${language}`"));
+  assert.ok(form.includes("`/pay?service=${stages==='first'?'clinic_moxo_first':'clinic_moxo'}&lang=${language}`"));
   assert.ok(!/[?&](name|phone|child)/.test(form.match(/payUrl=`[^`]+`/)[0]), 'no personal details in the address');
   assert.match(form, /name="referral" type="file" required=\{maccabi\}/);
   assert.match(form, /if\(maccabi&&!file\)\{setError\('needFile'\);return;\}/);
-  for (const key of [",sheliQuestion:'", ",sheliWhy:'", ",sheliYes:'", ",sheliNo:'", ",sheliNoNote:'", ",payNote:'", ",payAction:'", ",fileRequired:'", ",needFile:'"]) assert.equal(form.split(key).length - 1, 3, key);
+  for (const key of [",sheliQuestion:'", ",sheliWhy:'", ",sheliYes:'", ",sheliNo:'", ",sheliNoNote:'", ",payNoteBoth:'", ",payNoteFirst:'", ",payAction:'", ",fileRequired:'", ",needFile:'"]) assert.equal(form.split(key).length - 1, 3, key);
 });

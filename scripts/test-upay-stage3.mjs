@@ -23,6 +23,7 @@ await pg.exec(sql('20261129120000_upay_payments'));
 await pg.exec(sql('20261130090000_adhd_card_payments'));
 await pg.exec(sql('20261130150000_upay_stage3'));
 await pg.exec(sql('20261205200000_clinic_moxo_payment'));
+await pg.exec(sql('20261206120000_clinic_moxo_first_stage'));
 
 const query = (text, args = []) => pg.query(text, args);
 const one = async (text, args) => (await query(text, args)).rows[0];
@@ -249,6 +250,14 @@ test('MOXO at the institute is a second fixed-price parent payment, enforced in 
   await assert.rejects(direct('clinic_moxo', 80000, 902), /payment_links_parent_rule/);
   await assert.rejects(direct('home_moxo', 80000, 903), /payment_links_parent_rule/);
   await assert.rejects(direct('unknown_type', 94400, 904), /payment_links_category_check/);
+  // The first stage alone is a third fixed price: ₪472, whatever amount is sent.
+  const first = await parent('clinic_moxo_first', 94400, 906);
+  const fl = await linkRow(first.id), fp = await payRow(first.id);
+  assert.equal(fl.category, 'clinic_moxo_first');
+  assert.equal(fl.amount_agorot, 47200);
+  assert.equal(fp.expected_amount, '472.00');
+  await assert.rejects(direct('clinic_moxo_first', 94400, 907), /payment_links_parent_rule/);
+  await assert.rejects(direct('clinic_moxo', 47200, 908), /payment_links_parent_rule/);
   await direct('therapy', 25000, 905);
   // The old unnamed rule is gone rather than left beside the new one.
   const rules = await query(`select conname from pg_constraint where conrelid='public.payment_links'::regclass
@@ -305,6 +314,10 @@ test('parent API rejects wrong origin, free text and fixed-price tampering, and 
     assert.equal((await post({ ...fields, idempotencyKey: randomUUID(), category: 'clinic_moxo' })).status, 201);
     assert.equal(calls.at(-1).amountAgorot, 94400);
     assert.equal(calls.at(-1).category, 'clinic_moxo');
+    assert.equal((await post({ ...fields, idempotencyKey: randomUUID(), category: 'clinic_moxo_first', amount: '472' })).status, 400);
+    assert.equal((await post({ ...fields, idempotencyKey: randomUUID(), category: 'clinic_moxo_first' })).status, 201);
+    assert.equal(calls.at(-1).amountAgorot, 47200);
+    assert.equal(calls.at(-1).category, 'clinic_moxo_first');
   } finally {
     if (before === undefined) delete process.env.BOOKING_HASH_SECRET;
     else process.env.BOOKING_HASH_SECRET = before;

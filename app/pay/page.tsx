@@ -10,5 +10,5 @@ export const metadata = {
 
 export default function ParentPayPage({ searchParams }: { searchParams: { lang?: string; service?: string } }) {
   const language = searchParams.lang === 'en' || searchParams.lang === 'ar' ? searchParams.lang : 'he';
-  return <ParentCheckout enabled={parentPayEnabled()} language={language} initialService={searchParams.service === 'therapy' ? 'therapy' : searchParams.service === 'clinic_moxo' ? 'clinic_moxo' : undefined} />;
+  return <ParentCheckout enabled={parentPayEnabled()} language={language} initialService={searchParams.service === 'therapy' ? 'therapy' : searchParams.service === 'clinic_moxo' || searchParams.service === 'clinic_moxo_first' ? searchParams.service : undefined} />;
 }

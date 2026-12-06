@@ -8,7 +8,7 @@ export type MoxoUpdateKey = typeof MOXO_UPDATE_KEYS[number];
 
 /** What the staff member sees in the list (always Hebrew). */
 export const MOXO_UPDATE_LABELS: Record<MoxoUpdateKey, string> = {
-  not_eligible: 'אין זכאות דרך מכבי (אין מכבי שלי): עלות מלאה 944 ₪ וקישור לתשלום',
+  not_eligible: 'אין זכאות דרך מכבי (אין מכבי שלי): שני השלבים 944 ₪ או שלב ראשון בלבד 472 ₪, עם קישורי תשלום',
   need_referral: 'חסרה הפניה מהרופא',
   referral_invalid: 'ההפניה אינה בתוקף או אינה קריאה',
   eligible: 'הזכאות דרך מכבי אושרה, המועד יישלח בנפרד',
@@ -17,8 +17,13 @@ export const MOXO_UPDATE_LABELS: Record<MoxoUpdateKey, string> = {
   free: 'הודעה חופשית',
 };
 
-const PAY = 'https://app.magickidsinstitute.com/pay?service=clinic_moxo';
-export const moxoPayLink = (language: MoxoUpdateLanguage) => language === 'he' ? PAY : `${PAY}&lang=${language}`;
+/** The test has two stages (without medication, then with medication). A family may ask for both, or for the first one only. */
+export type MoxoStages = 'both' | 'first';
+const PAY: Record<MoxoStages, string> = {
+  both: 'https://app.magickidsinstitute.com/pay?service=clinic_moxo',
+  first: 'https://app.magickidsinstitute.com/pay?service=clinic_moxo_first',
+};
+export const moxoPayLink = (language: MoxoUpdateLanguage, stages: MoxoStages = 'both') => language === 'he' ? PAY[stages] : `${PAY[stages]}&lang=${language}`;
 
 type Names = { contact: string; patient: string };
 const opening: Record<MoxoUpdateLanguage, (n: Names) => string> = {
@@ -33,7 +38,7 @@ const closing: Record<MoxoUpdateLanguage, string> = {
 };
 const body: Record<MoxoUpdateLanguage, Record<Exclude<MoxoUpdateKey, 'free'>, string>> = {
   he: {
-    not_eligible: `לפי מערכות מכבי אין זכאות למבדק דרך הקופה, מאחר שאין ביטוח מכבי שלי. עלות המבדק מלאה: 944 ₪ (800 ₪ + מע״מ).\nלתשלום:\n${moxoPayLink('he')}\nהתשלום אינו קובע תור; הודעה עם מועד המבדק תישלח בנפרד.`,
+    not_eligible: `לפי מערכות מכבי אין זכאות למבדק דרך הקופה, מאחר שאין ביטוח מכבי שלי, ולכן המבדק בתשלום מלא.\n\nמבדק MOXO מתבצע בשני שלבים:\n1. שלב ראשון: מבדק ללא תרופה.\n2. שלב שני: מבדק עם תרופה.\n\nהעלות:\n- שני השלבים: 944 ₪ (800 ₪ + מע״מ).\n- שלב ראשון בלבד, ללא תרופה: 472 ₪ (400 ₪ + מע״מ).\n\nלתשלום עבור שני השלבים:\n${moxoPayLink('he')}\nלתשלום עבור השלב הראשון בלבד:\n${moxoPayLink('he', 'first')}\nהתשלום אינו קובע תור; הודעה עם מועד המבדק תישלח בנפרד.`,
     need_referral: 'כדי לבדוק את הזכאות במכבי חסרה לנו הפניה בתוקף מהרופא המפנה. אפשר לשלוח צילום או קובץ של ההפניה בהודעה חוזרת כאן.',
     referral_invalid: 'ההפניה שהתקבלה אינה בתוקף או אינה קריאה. נבקש לשלוח הפניה בתוקף וברורה בהודעה חוזרת כאן.',
     eligible: 'הזכאות למבדק דרך מכבי אושרה. הודעה עם מועד המבדק תישלח בנפרד.',
@@ -41,7 +46,7 @@ const body: Record<MoxoUpdateLanguage, Record<Exclude<MoxoUpdateKey, 'free'>, st
     paid: 'התשלום עבור המבדק התקבל, תודה. הודעה עם מועד המבדק תישלח בנפרד.',
   },
   ar: {
-    not_eligible: `بحسب أنظمة مكابي لا يوجد استحقاق للفحص عن طريق الصندوق، لعدم وجود تأمين مكابي شيلي. تكلفة الفحص كاملة: 944 ₪ (800 ₪ + ضريبة القيمة المضافة).\nللدفع:\n${moxoPayLink('ar')}\nالدفع لا يحجز موعدًا؛ سنرسل رسالة منفصلة بموعد الفحص.`,
+    not_eligible: `بحسب أنظمة مكابي لا يوجد استحقاق للفحص عن طريق الصندوق، لعدم وجود تأمين مكابي شيلي، ولذلك الفحص بتكلفة كاملة.\n\nفحص MOXO يُجرى على مرحلتين:\n1. المرحلة الأولى: فحص بدون دواء.\n2. المرحلة الثانية: فحص مع دواء.\n\nالتكلفة:\n- المرحلتان معًا: 944 ₪ (800 ₪ + ضريبة القيمة المضافة).\n- المرحلة الأولى فقط، بدون دواء: 472 ₪ (400 ₪ + ضريبة القيمة المضافة).\n\nللدفع مقابل المرحلتين:\n${moxoPayLink('ar')}\nللدفع مقابل المرحلة الأولى فقط:\n${moxoPayLink('ar', 'first')}\nالدفع لا يحجز موعدًا؛ سنرسل رسالة منفصلة بموعد الفحص.`,
     need_referral: 'لفحص الاستحقاق في مكابي تنقصنا إحالة سارية المفعول من الطبيب المُحيل. يمكن إرسال صورة أو ملف الإحالة في رسالة ردّ هنا.',
     referral_invalid: 'الإحالة التي وصلتنا غير سارية المفعول أو غير مقروءة. نرجو إرسال إحالة سارية وواضحة في رسالة ردّ هنا.',
     eligible: 'تم تأكيد الاستحقاق للفحص عن طريق مكابي. سنرسل رسالة منفصلة بموعد الفحص.',
@@ -49,7 +54,7 @@ const body: Record<MoxoUpdateLanguage, Record<Exclude<MoxoUpdateKey, 'free'>, st
     paid: 'تم استلام الدفع مقابل الفحص، شكرًا. سنرسل رسالة منفصلة بموعد الفحص.',
   },
   en: {
-    not_eligible: `According to Maccabi's systems there is no eligibility for the test through the health fund, because there is no Maccabi Sheli insurance. The test is at full price: ₪944 (₪800 + VAT).\nTo pay:\n${moxoPayLink('en')}\nPayment does not book an appointment; a separate message with the test date will follow.`,
+    not_eligible: `According to Maccabi's systems there is no eligibility for the test through the health fund, because there is no Maccabi Sheli insurance, so the test is at full price.\n\nThe MOXO test is done in two stages:\n1. Stage one: a test without medication.\n2. Stage two: a test with medication.\n\nCost:\n- Both stages: ₪944 (₪800 + VAT).\n- Stage one only, without medication: ₪472 (₪400 + VAT).\n\nTo pay for both stages:\n${moxoPayLink('en')}\nTo pay for stage one only:\n${moxoPayLink('en', 'first')}\nPayment does not book an appointment; a separate message with the test date will follow.`,
     need_referral: 'To check eligibility with Maccabi we are missing a valid referral from the referring physician. You can send a photo or file of the referral in a reply here.',
     referral_invalid: 'The referral we received is not valid or not readable. Please send a valid, clear referral in a reply here.',
     eligible: 'Eligibility for the test through Maccabi has been confirmed. A separate message with the test date will follow.',

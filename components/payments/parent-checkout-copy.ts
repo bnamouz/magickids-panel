@@ -1,11 +1,12 @@
-/* Public /pay self-service (closed choices). {amount} number; MOXO at home and at the institute fixed 944. */
+/* Public /pay self-service (closed choices). {amount} number; MOXO at home and both stages at the institute fixed 944, the first stage alone 472. */
 export const paySelfService = {
   he: {
     title: 'תשלום למכון ילדי הקסם',
     intro: 'בוחרים את סוג התשלום, ממלאים פרטים וממשיכים לדף התשלום של UPAY.',
     chooseType: 'עבור מה התשלום?',
-    types: { moxo_home: 'מבדק MOXO בבית', clinic_moxo: 'מבדק MOXO במכון (ללא מכבי שלי)', therapy: 'טיפול', class: 'חוג', abroad: 'ליווי רפואי לילדים בחו״ל', home_visit_phone: 'ביקור בית / ייעוץ טלפוני', other: 'תשלום אחר שסוכם עם המכון', adhd: 'אבחון או מעקב קשב וריכוז', rx: 'חידוש מרשם' },
+    types: { moxo_home: 'מבדק MOXO בבית', clinic_moxo: 'מבדק MOXO במכון: שני השלבים', clinic_moxo_first: 'מבדק MOXO במכון: שלב ראשון בלבד', therapy: 'טיפול', class: 'חוג', abroad: 'ליווי רפואי לילדים בחו״ל', home_visit_phone: 'ביקור בית / ייעוץ טלפוני', other: 'תשלום אחר שסוכם עם המכון', adhd: 'אבחון או מעקב קשב וריכוז', rx: 'חידוש מרשם' },
     moxoAmount: 'הסכום: 944 ₪.',
+    moxoFirstAmount: 'הסכום: 472 ₪.',
     agreedAmount: 'הסכום שסוכם עם המכון (₪)',
     agreedAmountHelp: 'הזינו את הסכום שסוכם איתכם. הזנת סכום אינה אישור של המכון לגובה התשלום הנדרש.',
     adhdLink: 'לתשלום על אבחון או מעקב עברו לדף קביעת התור.',
@@ -46,8 +47,9 @@ export const paySelfService = {
     title: 'الدفع لمعهد أطفال السحر',
     intro: 'اختاروا نوع الدفع، املؤوا البيانات وتابعوا إلى صفحة الدفع الخاصة بـ UPAY.',
     chooseType: 'مقابل ماذا الدفع؟',
-    types: { moxo_home: 'فحص MOXO في البيت', clinic_moxo: 'MOXO في المعهد (بدون مكابي شيلي)', therapy: 'علاج', class: 'دورة', abroad: 'مرافقة طبية للأطفال في الخارج', home_visit_phone: 'زيارة منزلية / استشارة هاتفية', other: 'دفعة أخرى متّفق عليها مع المعهد', adhd: 'تشخيص أو متابعة الانتباه والتركيز', rx: 'تجديد وصفة طبية' },
+    types: { moxo_home: 'فحص MOXO في البيت', clinic_moxo: 'MOXO في المعهد: المرحلتان', clinic_moxo_first: 'MOXO في المعهد: المرحلة الأولى فقط', therapy: 'علاج', class: 'دورة', abroad: 'مرافقة طبية للأطفال في الخارج', home_visit_phone: 'زيارة منزلية / استشارة هاتفية', other: 'دفعة أخرى متّفق عليها مع المعهد', adhd: 'تشخيص أو متابعة الانتباه والتركيز', rx: 'تجديد وصفة طبية' },
     moxoAmount: 'المبلغ: 944 ₪.',
+    moxoFirstAmount: 'المبلغ: 472 ₪.',
     agreedAmount: 'المبلغ المتّفق عليه مع المعهد (₪)',
     agreedAmountHelp: 'أدخلوا المبلغ الذي اتُّفق عليه معكم. إدخال المبلغ لا يعني أن المعهد يؤكّد قيمة المبلغ المطلوب.',
     adhdLink: 'للدفع مقابل التشخيص أو المتابعة انتقلوا إلى صفحة حجز الموعد.',
@@ -88,8 +90,9 @@ export const paySelfService = {
     title: 'Payment to the Magic Kids Institute',
     intro: 'Choose what you are paying for, fill in the details and continue to the UPAY payment page.',
     chooseType: 'What is the payment for?',
-    types: { moxo_home: 'MOXO test at home', clinic_moxo: 'MOXO at the institute (private)', therapy: 'Therapy', class: 'Class', abroad: 'Pediatric medical support abroad', home_visit_phone: 'Home visit / phone consultation', other: 'Other payment agreed with the institute', adhd: 'ADHD assessment or follow-up', rx: 'Prescription renewal' },
+    types: { moxo_home: 'MOXO test at home', clinic_moxo: 'MOXO at the institute: both stages', clinic_moxo_first: 'MOXO at the institute: stage one only', therapy: 'Therapy', class: 'Class', abroad: 'Pediatric medical support abroad', home_visit_phone: 'Home visit / phone consultation', other: 'Other payment agreed with the institute', adhd: 'ADHD assessment or follow-up', rx: 'Prescription renewal' },
     moxoAmount: 'Amount: 944 ILS.',
+    moxoFirstAmount: 'Amount: 472 ILS.',
     agreedAmount: 'Amount agreed with the institute (ILS)',
     agreedAmountHelp: 'Enter the amount agreed with you. Entering an amount does not mean the institute confirms the amount due.',
     adhdLink: 'To pay for an assessment or follow-up, go to the booking page.',
