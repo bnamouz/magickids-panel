@@ -22,7 +22,7 @@ function compile(relative, overrides = {}) {
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 const { NextRequest } = require('next/server');
 const templates = compile('lib/moxo/update-templates.ts');
-const { MOXO_UPDATE_KEYS, MOXO_UPDATE_LABELS, moxoUpdateText, moxoPayLink } = templates;
+const { MOXO_UPDATE_KEYS, MOXO_UPDATE_LABELS, MOXO_UPDATE_SENDERS, MOXO_UPDATE_SENDER_INFO, moxoUpdateText, moxoPayLink } = templates;
 const names = { contact: 'Synthetic parent', patient: 'Synthetic child' };
 
 test('every ready reply exists in three languages, names the family and fits one message', () => {
@@ -96,9 +96,37 @@ test('only signed-in staff on the same origin can send an update, and only a val
   assert.equal(res.status, 200); assert.deepEqual(await res.json(), { sent: true });
   // One message, to the number saved with the request, from the institute WhatsApp, under the caller's one-time id.
   assert.deepEqual(h.sent, [[`moxo-msg:${body.request_id}`, '+972500000123', 'Synthetic update', { sender: 'institute' }]]);
-  assert.deepEqual(h.audit, [{ actor_id: staff.id, actor_type: 'user', action: 'moxo_whatsapp_update', entity_type: 'moxo_request', entity_id: h.id, metadata: { template: 'in_review', length: 16, state: 'accepted' } }]);
+  assert.deepEqual(h.audit, [{ actor_id: staff.id, actor_type: 'user', action: 'moxo_whatsapp_update', entity_type: 'moxo_request', entity_id: h.id, metadata: { template: 'in_review', length: 16, state: 'accepted', sender: 'institute' } }]);
   // The record keeps which reply was used and how long it was, never the text itself.
   assert.ok(!JSON.stringify(h.audit).includes('Synthetic update'));
+});
+
+test('the institute number is the first sender offered and the default; another listed number is used only when chosen', async () => {
+  // The order of this list is the order of the choices in the staff dialog.
+  assert.deepEqual([...MOXO_UPDATE_SENDERS], ['institute', 'doctor', 'clinic']);
+  assert.deepEqual(Object.fromEntries(MOXO_UPDATE_SENDERS.map(s => [s, MOXO_UPDATE_SENDER_INFO[s].local])), { institute: '054-402-0043', doctor: '050-995-5137', clinic: '054-349-6656' });
+  // The same numbers the senders themselves are verified against.
+  const clinicSenders = compile('lib/whatsapp-clinic.ts').SENDERS;
+  assert.equal(clinicSenders.doctor.local, MOXO_UPDATE_SENDER_INFO.doctor.local); assert.equal(clinicSenders.clinic.local, MOXO_UPDATE_SENDER_INFO.clinic.local);
+  for (const sender of ['institute', 'doctor', 'clinic']) {
+    const h = harness(); h.signIn();
+    const body = message(h.id, { sender }), res = await h.post(body);
+    assert.equal(res.status, 200);
+    assert.deepEqual(h.sent, [[`moxo-msg:${body.request_id}`, '+972500000123', 'Synthetic update', { sender }]]);
+    assert.equal(h.audit[0].metadata.sender, sender);
+  }
+  // A number that is not on the list is refused before anything is sent.
+  for (const sender of ['shared', 'nour', '', null, '+972500000999']) {
+    const h = harness(); h.signIn();
+    assert.equal((await h.post(message(h.id, { sender }))).status, 400); assert.equal(h.sent.length, 0); assert.equal(h.audit.length, 0);
+  }
+  // A chosen number that is not connected is reported; the message does not leave from a different number.
+  const h = harness({ state: 'not_configured' }); h.signIn();
+  const res = await h.post(message(h.id, { sender: 'doctor' }));
+  assert.equal(res.status, 502); assert.deepEqual(await res.json(), { error: 'not_configured' });
+  assert.equal(h.sent.length, 1); assert.deepEqual(h.sent[0][3], { sender: 'doctor' });
+  const notify = read('lib/moxo/notification.ts');
+  assert.ok(notify.includes("clinic?(await clinicWhatsAppIdentity())!=='verified':doctor?(await doctorWhatsAppIdentity())!=='verified'"), 'the chosen number is verified before sending');
 });
 
 test('an unclear send is reported as unclear and recorded; a refused one is not recorded; a non-mobile number is never contacted', async () => {
@@ -121,10 +149,17 @@ test('an unclear send is reported as unclear and recorded; a refused one is not 
 
 test('the staff dialog sends one message per click and never repeats an unclear one', () => {
   const dialog = read('components/moxo/RequestUpdate.tsx');
-  assert.ok(dialog.includes("action: 'message', text, template: key, request_id: requestId"));
+  assert.ok(dialog.includes("action: 'message', text, template: key, request_id: requestId, sender }"));
+  // The sender list is drawn in the shared order (institute first) and every opening of the dialog starts on the institute number.
+  assert.ok(dialog.includes('{MOXO_UPDATE_SENDERS.map(option => <option key={option} value={option}>{senderName(option)}</option>)}'));
+  assert.ok(dialog.includes('useState<MoxoUpdateSender>(MOXO_UPDATE_SENDERS[0])') && dialog.includes('setSender(MOXO_UPDATE_SENDERS[0]);'));
+  // The sender is chosen in the same row as the send button and leaves the screen together with it once a message went out.
+  const row = dialog.slice(dialog.indexOf('data-moxo-send-row'));
+  assert.ok(row.indexOf('data-moxo-sender') > 0 && row.indexOf('data-moxo-sender') < row.indexOf('className="btn-primary"'), 'the sender list sits in the send row, before the button');
+  assert.equal(dialog.split('data-moxo-sender').length - 1, 1, 'one sender list in the dialog');
+  assert.ok(row.includes('{!locked && <label') && row.includes('{!locked && <button'));
   assert.ok(dialog.includes("if (data.error === 'send_uncertain') setLocked(true);"));
   assert.ok(dialog.includes('{!locked && <button'));
-  assert.ok(dialog.includes('054-402-0043'));
   assert.equal(dialog.split('crypto.randomUUID()').length - 1, 1, 'one id per opened dialog, kept across retries');
   const page = read('app/admin/moxo/page.tsx');
   assert.ok(page.includes('await requireStaff()'));

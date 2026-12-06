@@ -672,3 +672,49 @@ evaluation; the manager can edit the case page.
   test:moxo-referral-upload (the stages are kept for a paid request and not
   through Maccabi, any other value is refused before saving);
   test:moxo-referral, test:sarah-moxo.
+
+# MOXO: Sarah's answers for the two stages, and the sender number in the staff update (2026-12-06)
+
+## Existing flows that must keep working
+- Everything listed under "MOXO: two stages, ₪472 for the first stage alone"
+  above.
+- /admin/moxo "update on WhatsApp": one message per click, the same
+  request_id never sends twice, an unclear send is locked, the audit record
+  keeps the reply key and length and never the text.
+- Sarah on the phone (agents/sarah/prompt.md, pushed to ElevenLabs only by
+  `npm run agents:push` after a merge) and the institute WhatsApp bot
+  (lib/institute-wa/reply.ts): no medical advice, no confirmed appointments,
+  no eligibility decisions.
+
+## Requested change (owner, 2026-12-06)
+- Sarah's answers about the MOXO test at the institute now say: two stages
+  (first without medication, second with medication); free through Maccabi
+  only for Maccabi Sheli members with a valid referral, checked by the staff;
+  otherwise ₪944 for both stages or ₪472 for the first stage alone; payment
+  does not book an appointment; no instruction to start, stop or change
+  medication. The same facts are in the WhatsApp bot's knowledge.
+- /admin/moxo update dialog: a "sender number" list in the same row as the
+  send button, so the one dialog holds the reply, the text and the number it
+  leaves from. The institute number
+  054-402-0043 is first and is chosen every time the dialog opens; the
+  doctor's number 050-995-5137 and the pediatric clinic number 054-349-6656
+  can be picked instead. The chosen number is verified before sending and is
+  never swapped for another; a number that is not connected is reported and
+  the staff member may choose again. The audit record keeps the sender.
+- No database change. The endpoint accepts `sender` (institute by default),
+  so a page loaded before the deploy keeps sending from the institute number.
+- Unchanged: the ADHD booking page copy (still ₪944 only), the home MOXO
+  test, the doctor-requests WhatsApp dialog (doctor/clinic numbers).
+
+## Checked (2026-12-06)
+- tsc; test:moxo-update (sender order and numbers, each listed sender reaches
+  the send unchanged, an unlisted sender is refused before sending, a
+  disconnected number is reported and nothing leaves from another number);
+  test:sarah-moxo, test:institute-wa, test:institute-wa-panel,
+  test:moxo-referral, test:moxo-referral-upload.
+- Disconnected preview with synthetic data: the dialog opens on the institute
+  number, a send from the institute and from the doctor's number carries the
+  matching `sender`, a disconnected number shows the message and leaves the
+  dialog usable, phone width has no horizontal overflow.
+- Not checked: the live page with a staff session, a real WhatsApp send from
+  each number, a live phone call with Sarah after the push to ElevenLabs.
