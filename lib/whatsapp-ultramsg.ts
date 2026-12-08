@@ -75,3 +75,38 @@ export async function sendInstituteWhatsAppText(args: {
     return { ok: false, error: 'send_uncertain' };
   }
 }
+
+/**
+ * Institute sender (0544020043) for one PDF document, with an optional caption under it. Used by staff replies
+ * from /admin/whatsapp-inbox only. Same identity check and failure contract as sendInstituteWhatsAppText.
+ */
+export async function sendInstituteWhatsAppDocument(args: {
+  toPhone: string;
+  /** Display name of the file, ending in .pdf. */
+  filename: string;
+  /** The file, base64 encoded (the provider accepts up to 10,000,000 characters). */
+  base64: string;
+  caption?: string;
+  referenceId?: string;
+}): Promise<{ ok: boolean; id?: string; error?: string }> {
+  const { ownerWhatsAppIdentity } = await import('@/lib/appointments/owner-whatsapp-identity');
+  const identity = await ownerWhatsAppIdentity();
+  if (identity !== 'verified') return { ok: false, error: `institute_whatsapp_${identity}` };
+  if (!/\.pdf$/i.test(args.filename) || !args.base64 || args.base64.length > 9_000_000) return { ok: false, error: 'institute_whatsapp_invalid_document' };
+  const instance = process.env.MAGIC_KIDS_ULTRAMSG_INSTANCE_ID!;
+  const token = process.env.MAGIC_KIDS_ULTRAMSG_TOKEN!;
+  try {
+    const res = await fetch(`${BASE}/${instance}/messages/document`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ token, to: args.toPhone, filename: args.filename, document: args.base64, caption: args.caption ?? '', priority: '10', ...(args.referenceId ? { referenceId: args.referenceId } : {}) }).toString(),
+      redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(25000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data?.error || !data?.id) return { ok: false, error: data?.error ? 'provider_rejected' : `HTTP ${res.status}` };
+    return { ok: true, id: String(data.id) };
+  } catch {
+    // A timeout may still mean the provider accepted it; never resent blindly.
+    return { ok: false, error: 'send_uncertain' };
+  }
+}

@@ -2,17 +2,18 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getCurrentStaff } from '@/lib/admin/auth';
 import { getSupabaseAdmin } from '@/lib/supabase';
-import { sendInstituteWhatsAppText } from '@/lib/whatsapp-ultramsg';
+import { sendInstituteWhatsAppDocument, sendInstituteWhatsAppText } from '@/lib/whatsapp-ultramsg';
 import { readConfig } from '@/lib/institute-wa/guards';
 import { panelReplyEnabled, replySchema, sendPanelReply } from '@/lib/institute-wa/panel-reply';
 import { panelStore } from '@/lib/institute-wa/panel-store';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-export const maxDuration = 30;
+export const maxDuration = 60;
 
 /** Staff actions on the institute WhatsApp inbox. pause/resume/handled never send; 'reply' sends one staff message
- *  to that existing chat from the institute number only (lib/institute-wa/panel-reply.ts, default off). */
+ *  to that existing chat from the institute number only (lib/institute-wa/panel-reply.ts, default off). A reply may
+ *  carry photographed pages, which are sent as one PDF document. */
 const schema = z.object({
   chat_phone: z.string().regex(/^[0-9]{6,20}$/),
   action: z.enum(['pause', 'resume', 'handled']),
@@ -48,7 +49,9 @@ async function reply(raw: unknown, staff: { id: string; full_name?: string | nul
   try {
     const r = await sendPanelReply(parsed.data, staff, {
       store: panelStore(getSupabaseAdmin()), config: readConfig(),
-      send: ({ toPhone, body, referenceId }) => sendInstituteWhatsAppText({ toPhone, body, referenceId }),
+      send: ({ toPhone, body, referenceId, document }) => document
+        ? sendInstituteWhatsAppDocument({ toPhone, filename: document.filename, base64: document.base64, caption: body, referenceId })
+        : sendInstituteWhatsAppText({ toPhone, body, referenceId }),
     });
     return NextResponse.json(r.body, { status: r.http, headers });
   } catch {

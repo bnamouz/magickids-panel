@@ -29,7 +29,7 @@ export function panelStore(db: SupabaseClient): PanelStore {
     },
     async insert(row) {
       const r = await db.from(MSG).insert({ chat_phone: row.chat_phone, direction: 'staff', status: 'sending', reference_id: row.reference_id,
-        body: row.body, type: 'chat', mode: row.mode, meta: row.meta }).select('id').single();
+        body: row.body, type: row.type ?? 'chat', mode: row.mode, meta: row.meta }).select('id').single();
       if (r.error) {
         if (r.error.code === '23505') return { status: 'duplicate' };
         throw new Error('insert_failed');

@@ -24,6 +24,7 @@ function compile(relative, overrides = {}) {
 }
 const g = compile('lib/institute-wa/guards.ts');
 const p = compile('lib/institute-wa/panel-reply.ts');
+const pdf = compile('lib/institute-wa/photo-pdf.ts');
 const { processEvent } = compile('lib/institute-wa/process.ts');
 
 const FAMILY = '972501234567', NOW = new Date('2026-11-17T10:00:00Z');
@@ -432,4 +433,143 @@ test('echo of a reply recorded as a provider failure confirms it; the pause is s
   assert.equal(c.paused_reason, 'staff_takeover');
   assert.equal((await t.q('select status from institute_wa_messages'))[0].status, 'sent');
   assert.equal((await processEvent(echo({ referenceId: 'mkpanel-ffffffffffffffffffffffffffffffff', body: 'אחר' }), t.wdeps)).action, 'staff_takeover');
+});
+
+// ---- Photographed pages sent as one PDF document ----
+// Real small JPEGs (portrait colour with EXIF + comment, landscape grey, CMYK).
+const JPEG_PORTRAIT = '/9j/4AAQSkZJRgABAQAAAQABAAD/4QAsRXhpZgAATU0AKgAAAAgAAQEPAAIAAAAKAAAAGgAAAABTRUNSRVRDQU0A//4ADFNFQ1JFVE5PVEX/2wBDABQODxIPDRQSEBIXFRQYHjIhHhwcHj0sLiQySUBMS0dARkVQWnNiUFVtVkVGZIhlbXd7gYKBTmCNl4x9lnN+gXz/2wBDARUXFx4aHjshITt8U0ZTfHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHz/wAARCABQADwDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDs6KZKZBGTCqu/YOxUH8cH+VV/M1D/AJ9bX/wJb/4igC3RVTzNQ/59bX/wJb/4ijzNQ/59bX/wJb/4igC3RVTzNQ/59bX/AMCW/wDiKPM1D/n1tf8AwJb/AOIoAt0VVSS+LqHtrYLnki4YkD6bKtUAMlMgjJhVXfsHYqD+OD/Kq/mah/z62v8A4Et/8RViUyCMmFVd+wdioP44P8qr+ZqH/Pra/wDgS3/xFAB5mof8+tr/AOBLf/EUeZqH/Pra/wDgS3/xFHmah/z62v8A4Et/8RR5mof8+tr/AOBLf/EUAHmah/z62v8A4Et/8RR5mof8+tr/AOBLf/EUeZqH/Pra/wDgS3/xFHmah/z62v8A4Et/8RQAqSXxdQ9tbBc8kXDEgfTZVqqqSXxdQ9tbBc8kXDEgfTZVqgBkpkEZMKq79g7FQfxwf5VX8zUP+fW1/wDAlv8A4irEpkEZMKq79g7FQfxwf5VX8zUP+fW1/wDAlv8A4igA8zUP+fW1/wDAlv8A4ijzNQ/59bX/AMCW/wDiKPM1D/n1tf8AwJb/AOIo8zUP+fW1/wDAlv8A4igA8zUP+fW1/wDAlv8A4ijzNQ/59bX/AMCW/wDiKPM1D/n1tf8AwJb/AOIo8zUP+fW1/wDAlv8A4igBUkvi6h7a2C55IuGJA+myrVVUkvi6h7a2C55IuGJA+myrVADJTIIyYVV37B2Kg/jg/wAqr+ZqH/Pra/8AgS3/AMRVuigCp5mof8+tr/4Et/8AEUeZqH/Pra/+BLf/ABFW6KAKnmah/wA+tr/4Et/8RR5mof8APra/+BLf/EVbooAqpJfF1D21sFzyRcMSB9NlWqKKACiiigAooooAKKKKACiiigD/2Q==';
+const JPEG_LANDSCAPE_GREY = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABQODxIPDRQSEBIXFRQYHjIhHhwcHj0sLiQySUBMS0dARkVQWnNiUFVtVkVGZIhlbXd7gYKBTmCNl4x9lnN+gXz/wAALCABAAGABAREA/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/9oACAEBAAA/AOzooooooooooopkxlWImBEeTsruVB/EA/yqr5up/wDPpaf+BTf/ABujzdT/AOfS0/8AApv/AI3R5up/8+lp/wCBTf8AxujzdT/59LT/AMCm/wDjdHm6n/z6Wn/gU3/xujzdT/59LT/wKb/43R5up/8APpaf+BTf/G6PN1P/AJ9LT/wKb/43R5up/wDPpaf+BTf/ABujzdT/AOfS0/8AApv/AI3Vi3adkJuY443zwI5C4x9SBTpjKsRMCI8nZXcqD+IB/lVXzdT/AOfS0/8AApv/AI3R5up/8+lp/wCBTf8AxujzdT/59LT/AMCm/wDjdHm6n/z6Wn/gU3/xujzdT/59LT/wKb/43R5up/8APpaf+BTf/G6PN1P/AJ9LT/wKb/43R5up/wDPpaf+BTf/ABujzdT/AOfS0/8AApv/AI3R5up/8+lp/wCBTf8AxurFu07ITcxxxvngRyFxj6kCnTGVYiYER5Oyu5UH8QD/ACqr5up/8+lp/wCBTf8AxujzdT/59LT/AMCm/wDjdHm6n/z6Wn/gU3/xujzdT/59LT/wKb/43R5up/8APpaf+BTf/G6PN1P/AJ9LT/wKb/43R5up/wDPpaf+BTf/ABujzdT/AOfS0/8AApv/AI3R5up/8+lp/wCBTf8AxujzdT/59LT/AMCm/wDjdWLdp2Qm5jjjfPAjkLjH1IFOmMqxEwIjydldyoP4gH+VVfN1P/n0tP8AwKb/AON0ebqf/Ppaf+BTf/G6PN1P/n0tP/Apv/jdHm6n/wA+lp/4FN/8bo83U/8An0tP/Apv/jdHm6n/AM+lp/4FN/8AG6PN1P8A59LT/wACm/8AjdHm6n/z6Wn/AIFN/wDG6PN1P/n0tP8AwKb/AON0ebqf/Ppaf+BTf/G6sW7TshNzHHG+eBHIXGPqQKdMZViJgRHk7K7lQfxAP8qq+bqf/Ppaf+BTf/G6PN1P/n0tP/Apv/jdHm6n/wA+lp/4FN/8bo83U/8An0tP/Apv/jdHm6n/AM+lp/4FN/8AG6PN1P8A59LT/wACm/8AjdHm6n/z6Wn/AIFN/wDG6PN1P/n0tP8AwKb/AON0ebqf/Ppaf+BTf/G6PN1P/n0tP/Apv/jdWLdp2Qm5jjjfPAjkLjH1IFOmMqxEwIjydldyoP4gH+VVfN1P/n0tP/Apv/jdHm6n/wA+lp/4FN/8bo83U/8An0tP/Apv/jdHm6n/AM+lp/4FN/8AG6PN1P8A59LT/wACm/8AjdHm6n/z6Wn/AIFN/wDG6PN1P/n0tP8AwKb/AON0ebqf/Ppaf+BTf/G6PN1P/n0tP/Apv/jdHm6n/wA+lp/4FN/8bqxbtOyE3Mccb54EchcY+pAqWiiiiiiiiiiiv//Z';
+const JPEG_CMYK = '/9j/7gAOQWRvYmUAZAAAAAAA/9sAQwAbEhQXFBEbFxYXHhwbIChCKyglJShROj0wQmBVZWRfVV1baniZgWpxkHNbXYW1hpCeo6utq2eAvMm6pseZqKuk/8AAFAgAQABABEMRAE0RAFkRAEsRAP/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/aAA4EQwBNAFkASwAAPwDpq6aumrpqKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK/9k=';
+const bytes = (b64) => new Uint8Array(Buffer.from(b64, 'base64'));
+const latin = (u8) => Buffer.from(u8).toString('latin1');
+
+test('photo-pdf: metadata is removed, pages are A4 and oriented, output is deterministic', () => {
+  const src = bytes(JPEG_PORTRAIT);
+  assert.match(latin(src), /SECRETCAM/); assert.match(latin(src), /SECRETNOTE/);
+  const page = pdf.readJpeg(src);
+  assert.deepEqual([page.width, page.height, page.components], [60, 80, 3]);
+  assert.doesNotMatch(latin(page.data), /SECRETCAM|SECRETNOTE|Exif/);
+  assert.deepEqual([page.data[0], page.data[1], page.data.at(-2), page.data.at(-1)], [0xff, 0xd8, 0xff, 0xd9]);
+  assert.deepEqual(pdf.readJpeg(new Uint8Array([...src, 1, 2, 3])).data, page.data);   // trailing bytes are dropped
+  const built = pdf.photosToPdf([src, bytes(JPEG_LANDSCAPE_GREY)]);
+  assert.equal(built.ok, true); assert.equal(built.pages, 2);
+  const text = latin(built.pdf);
+  assert.match(text, /^%PDF-1\.4\n/); assert.match(text, /%%EOF\n$/);
+  assert.doesNotMatch(text, /SECRETCAM|SECRETNOTE|Exif|CreationDate|ModDate/);
+  assert.match(text, /\/Count 2 /);
+  assert.deepEqual(text.match(/\/MediaBox \[[^\]]+\]/g), ['/MediaBox [0 0 595.28 841.89]', '/MediaBox [0 0 841.89 595.28]']);
+  assert.deepEqual(text.match(/\/ColorSpace \/\w+/g), ['/ColorSpace /DeviceRGB', '/ColorSpace /DeviceGray']);
+  // Every xref offset points at its object, and startxref at the table.
+  const xref = Number(text.match(/startxref\n(\d+)\n%%EOF/)[1]);
+  assert.equal(text.slice(xref, xref + 5), 'xref\n');
+  const offsets = [...text.slice(xref).matchAll(/(\d{10}) 00000 n /g)].map(m => Number(m[1]));
+  assert.equal(offsets.length, 9);
+  offsets.forEach((at, i) => assert.equal(text.slice(at, at + `${i + 1} 0 obj`.length), `${i + 1} 0 obj`));
+  // Stream lengths are exact.
+  for (const m of text.matchAll(/\/Length (\d+) >>\nstream\n/g)) assert.equal(text.slice(m.index + m[0].length + Number(m[1]), m.index + m[0].length + Number(m[1]) + 10), '\nendstream');
+  assert.deepEqual(pdf.photosToPdf([src, bytes(JPEG_LANDSCAPE_GREY)]).pdf, built.pdf);
+});
+
+test('photo-pdf: refuses anything that is not a plain photo, and enforces the limits', () => {
+  const src = bytes(JPEG_PORTRAIT);
+  const err = (photos) => pdf.photosToPdf(photos).error;
+  assert.equal(err([]), 'no_pages');
+  assert.equal(err(Array(pdf.PDF_MAX_PAGES + 1).fill(src)), 'too_many_pages');
+  assert.equal(pdf.photosToPdf(Array(pdf.PDF_MAX_PAGES).fill(src)).ok, true);
+  assert.equal(err([bytes(JPEG_CMYK)]), 'not_jpeg');
+  assert.equal(err([new Uint8Array(Buffer.from('%PDF-1.4 not a photo'.padEnd(400, ' ')))]), 'not_jpeg');
+  assert.equal(err([new Uint8Array([0x89, 0x50, 0x4e, 0x47, ...Array(400).fill(0)])]), 'not_jpeg');
+  assert.equal(err([src.subarray(0, 300)]), 'not_jpeg');                       // cut off
+  const big = new Uint8Array(pdf.PDF_MAX_PAGE_BYTES + 1); big.set(src);
+  assert.equal(err([big]), 'page_too_large');
+  const sofAt = latin(src).indexOf('\xff\xc0');
+  const tiny = Uint8Array.from(src); tiny[sofAt + 5] = 0; tiny[sofAt + 6] = 10;   // height 10
+  assert.equal(err([tiny]), 'not_jpeg');
+  const twelve = Uint8Array.from(src); twelve[sofAt + 4] = 12;                 // 12-bit
+  assert.equal(err([twelve]), 'not_jpeg');
+  assert.deepEqual(['../a/b\\c:d.PDF', '  ', '\u202Eevil\u0000.pdf', 'סיכום ביקור 8.12', 'x'.repeat(200), null].map(pdf.pdfFilename),
+    ['a b c d.pdf', 'מסמך.pdf', 'evil.pdf', 'סיכום ביקור 8.12.pdf', 'x'.repeat(80) + '.pdf', 'מסמך.pdf']);
+});
+
+test('attachment validation: caption rules, page count, base64 only, strict keys', () => {
+  const ok = (o) => p.replySchema.safeParse({ chat_phone: FAMILY, action: 'reply', text: '', client_id: uuid(1), attachment: { filename: 'a', pages: [JPEG_PORTRAIT] }, ...o }).success;
+  assert.equal(ok({}), true);                                    // a document needs no text
+  assert.equal(ok({ text: 'x'.repeat(1024) }), true);
+  assert.equal(ok({ text: 'x'.repeat(1025) }), false);           // caption limit, not the 1,500 of a text
+  assert.equal(ok({ text: 'a\u0000b' }), false);
+  assert.equal(ok({ attachment: undefined }), false);            // no document: text is required again
+  assert.equal(ok({ attachment: { filename: 'a', pages: [] } }), false);
+  assert.equal(ok({ attachment: { filename: 'a', pages: Array(7).fill(JPEG_PORTRAIT) } }), false);
+  assert.equal(ok({ attachment: { filename: 'a', pages: ['data:image/jpeg;base64,' + JPEG_PORTRAIT] } }), false);
+  assert.equal(ok({ attachment: { filename: 'a', pages: [JPEG_PORTRAIT], url: 'https://example.com/x.pdf' } }), false);
+  assert.equal(ok({ attachment: { filename: 'a'.repeat(301), pages: [JPEG_PORTRAIT] } }), false);
+  assert.equal(ok({ attachment: { pages: [JPEG_PORTRAIT] } }), false);
+});
+
+test('document reply: one PDF is sent with the caption; the row keeps name, pages and size only', async () => {
+  const t = await setup();
+  const i = input({ text: 'מצורף סיכום הביקור.', mark_handled: true, attachment: { filename: '../סיכום ביקור\u202E.PDF', pages: [JPEG_PORTRAIT, JPEG_LANDSCAPE_GREY] } });
+  const r = await p.sendPanelReply(i, STAFF, t.deps());
+  assert.deepEqual([r.http, r.body.state, r.body.handled], [200, 'sent', true]);
+  assert.equal(t.sent.length, 1);
+  const [m] = t.sent;
+  assert.deepEqual([m.toPhone, m.body, m.referenceId, m.document.filename], [`+${FAMILY}`, i.text, p.panelReference(i.client_id), 'סיכום ביקור.pdf']);
+  const expected = pdf.photosToPdf([bytes(JPEG_PORTRAIT), bytes(JPEG_LANDSCAPE_GREY)]).pdf;
+  assert.deepEqual(new Uint8Array(Buffer.from(m.document.base64, 'base64')), expected);
+  assert.doesNotMatch(latin(expected), /SECRETCAM|SECRETNOTE/);
+  const [row] = await t.q('select direction,status,type,body,meta from institute_wa_messages');
+  assert.deepEqual([row.direction, row.status, row.type, row.body], ['staff', 'sent', 'document', i.text]);
+  assert.deepEqual(row.meta.attachment, { kind: 'pdf', filename: 'סיכום ביקור.pdf', pages: 2, bytes: expected.length });
+  // Neither the photos nor the file are stored anywhere.
+  const stored = JSON.stringify([await t.q('select * from institute_wa_messages'), await t.q('select * from audit_log')]);
+  assert.equal(stored.includes(JPEG_PORTRAIT.slice(0, 60)), false);
+  assert.equal(stored.includes(m.document.base64.slice(0, 60)), false);
+  const audits = await t.q('select metadata from audit_log order by created_at');
+  assert.deepEqual(audits.map(a => a.metadata.state), ['sending', 'sent']);
+  for (const a of audits) assert.deepEqual(a.metadata.attachment, { kind: 'pdf', pages: 2, bytes: expected.length });   // no file name in the audit
+  const c = await t.chat();
+  assert.deepEqual([c.paused_reason, c.needs_staff], ['staff_takeover', false]);
+  // The echo of the document (type 'document', caption as body) confirms the same row.
+  const e = g.parseEvent({ event_type: 'message_create', instanceId: '173060', referenceId: p.panelReference(i.client_id), data: { id: `true_${FAMILY}@c.us_DOC1`, from: '972544020043@c.us', to: `${FAMILY}@c.us`, type: 'document', body: i.text, fromMe: true } });
+  assert.deepEqual(await processEvent(e, t.wdeps), { action: 'panel_echo' });
+  assert.equal((await t.q('select count(*)::int n from institute_wa_messages'))[0].n, 1);
+});
+
+test('document reply: no caption is fine; a plain text reply is unchanged', async () => {
+  const t = await setup();
+  const i = input({ text: '', attachment: { filename: '', pages: [JPEG_PORTRAIT] } });
+  assert.equal((await p.sendPanelReply(i, STAFF, t.deps())).body.state, 'sent');
+  assert.deepEqual([t.sent[0].body, t.sent[0].document.filename], ['', 'מסמך.pdf']);
+  const j = input();
+  await p.sendPanelReply(j, STAFF, t.deps());
+  assert.deepEqual(t.sent[1], { toPhone: `+${FAMILY}`, body: j.text, referenceId: p.panelReference(j.client_id) });
+  const rows = await t.q('select type,meta from institute_wa_messages order by created_at');
+  assert.deepEqual(rows.map(r => [r.type, 'attachment' in r.meta]), [['document', true], ['chat', false]]);
+});
+
+test('document reply: an unreadable photo is a 400 with no row, no pause, no audit and no send', async () => {
+  const t = await setup();
+  for (const pages of [[JPEG_PORTRAIT, JPEG_CMYK], [Buffer.from('not a photo at all'.padEnd(400, '.')).toString('base64')]]) {
+    const r = await p.sendPanelReply(input({ attachment: { filename: 'x', pages } }), STAFF, t.deps());
+    assert.deepEqual([r.http, r.body.error], [400, 'invalid_request']);
+  }
+  assert.equal(t.sent.length, 0);
+  assert.equal((await t.q('select count(*)::int n from institute_wa_messages'))[0].n, 0);
+  assert.equal((await t.q('select count(*)::int n from audit_log'))[0].n, 0);
+  assert.equal((await t.chat()).paused_until, null);
+});
+
+test('document reply: idempotent by client_id; timeout is uncertain and never retried', async () => {
+  const t = await setup();
+  const i = input({ attachment: { filename: 'a', pages: [JPEG_PORTRAIT] } });
+  const [a, b] = await Promise.all([p.sendPanelReply(i, STAFF, t.deps()), p.sendPanelReply(i, STAFF, t.deps())]);
+  assert.deepEqual([a.body.state, b.body.state].sort(), ['duplicate', 'sent']);
+  assert.equal((await p.sendPanelReply(i, STAFF, t.deps())).body.state, 'duplicate');
+  assert.equal(t.sent.length, 1);
+  t.setSend('timeout');
+  const u = await p.sendPanelReply(input({ attachment: { filename: 'a', pages: [JPEG_PORTRAIT] } }), STAFF, t.deps());
+  assert.equal(u.body.state, 'uncertain');
+  assert.equal(t.sent.length, 2);
+  const rows = await t.q('select status,type from institute_wa_messages order by created_at');
+  assert.deepEqual(rows.map(r => [r.status, r.type]), [['sent', 'document'], ['uncertain', 'document']]);
 });

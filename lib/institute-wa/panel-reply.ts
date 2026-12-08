@@ -10,12 +10,18 @@
  *  - The UltraMsg referenceId is the same 'mkpanel-…' value; only an echo carrying it is matched to this row
  *    (lib/institute-wa/process.ts). Every other outgoing event is a normal staff message (own row + takeover).
  *  - The takeover pause is taken before the send and kept even if the send fails (staff can resume from the page).
+ *  - A reply may carry photographed pages. They are turned into one PDF here (lib/institute-wa/photo-pdf.ts) and sent
+ *    as a single document message with the text as its caption. Neither the photos nor the PDF are stored: the row
+ *    keeps the caption and, in meta.attachment, the file name, page count and size.
  */
 import { z } from 'zod';
 import { INSTITUTE_NUMBER, INTERNAL_NUMBERS, identity, type BotConfig } from './guards';
+import { PDF_MAX_PAGES, PDF_MAX_PAGE_BYTES, pdfFilename, photosToPdf } from './photo-pdf';
 
 export const PANEL_REF_PREFIX = 'mkpanel-';
 export const PANEL_MAX_CHARS = 1500;
+/** The provider's limit for the text under a document. */
+export const PANEL_CAPTION_MAX_CHARS = 1024;
 /** Best-effort caps: counted from the rows before the insert, not atomic (concurrent requests can exceed them slightly). */
 export const PANEL_CHAT_PER_HOUR = 20;
 export const PANEL_STAFF_PER_HOUR = 120;
@@ -40,14 +46,23 @@ export const panelReference = (clientId: string) => PANEL_REF_PREFIX + clientId.
 
 // Control characters except \n; U+2063 is part of the bot marker and must never appear in a staff message.
 const FORBIDDEN = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2063]/;
+const attachmentSchema = z.object({
+  filename: z.string().max(300),
+  /** Base64 JPEG pages, in order. */
+  pages: z.array(z.string().min(100).max(Math.ceil(PDF_MAX_PAGE_BYTES / 3) * 4).regex(/^[A-Za-z0-9+/]+={0,2}$/)).min(1).max(PDF_MAX_PAGES),
+}).strict();
 export const replySchema = z.object({
   chat_phone: z.string().regex(/^[0-9]{6,20}$/),
   action: z.literal('reply'),
-  text: z.string().max(6000).transform((s) => s.replace(/\r\n?/g, '\n').trim())
-    .refine((s) => s.length >= 1 && s.length <= PANEL_MAX_CHARS && !FORBIDDEN.test(s)),
+  text: z.string().max(6000).transform((s) => s.replace(/\r\n?/g, '\n').trim()),
   client_id: z.string().uuid(),
   mark_handled: z.boolean().optional(),
-}).strict();
+  attachment: attachmentSchema.optional(),
+}).strict().superRefine((v, ctx) => {
+  // With a document the text is its optional caption; without one a text is required.
+  const min = v.attachment ? 0 : 1, max = v.attachment ? PANEL_CAPTION_MAX_CHARS : PANEL_MAX_CHARS;
+  if (v.text.length < min || v.text.length > max || FORBIDDEN.test(v.text)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['text'], message: 'invalid_text' });
+});
 export type ReplyInput = z.infer<typeof replySchema>;
 
 export type PanelChat = {
@@ -60,7 +75,7 @@ export interface PanelStore {
   byReference(reference_id: string): Promise<{ id: string; status: string } | null>;
   /** Panel replies in the last hour, for one chat or one staff member. */
   countRecent(by: { chat_phone: string } | { staff_id: string }, since: Date): Promise<number>;
-  insert(row: { chat_phone: string; reference_id: string; body: string; mode: string; meta: Record<string, unknown> }): Promise<{ status: 'ok'; id: string } | { status: 'duplicate' }>;
+  insert(row: { chat_phone: string; reference_id: string; body: string; mode: string; meta: Record<string, unknown>; type?: 'chat' | 'document' }): Promise<{ status: 'ok'; id: string } | { status: 'duplicate' }>;
   audit(row: { actor_id: string; message_id: string; metadata: Record<string, unknown> }): Promise<boolean>;
   /** Final state. onlyIfSending: no-op unless still 'sending' (an echo may already have confirmed it). Returns the row status after the call. */
   finish(id: string, patch: { status: PanelStatus; send_id?: string | null; meta?: Record<string, unknown> }, onlyIfSending: boolean): Promise<string | null>;
@@ -71,7 +86,8 @@ export interface PanelStore {
   /** Marks handled only where last_inbound_at and staff_flagged_at are unchanged since `seen`; false on conflict. */
   markHandled(chat_phone: string, staff_id: string, at: string, seen: { last_inbound_at: string | null; staff_flagged_at: string | null }): Promise<boolean>;
 }
-export type PanelSender = (args: { toPhone: string; body: string; referenceId: string }) => Promise<{ ok: boolean; id?: string; error?: string }>;
+/** `document` is present for a reply with an attachment: the body is then the caption (possibly empty). */
+export type PanelSender = (args: { toPhone: string; body: string; referenceId: string; document?: { filename: string; base64: string } }) => Promise<{ ok: boolean; id?: string; error?: string }>;
 
 export type PanelResult =
   | { http: 200; body: { ok: true; state: 'sent' | 'uncertain'; message_id: string; handled: boolean } }
@@ -107,13 +123,24 @@ export async function sendPanelReply(input: ReplyInput, staff: { id: string; ful
   const [perChat, perStaff] = await Promise.all([store.countRecent({ chat_phone: chat.chat_phone }, hourAgo), store.countRecent({ staff_id: staff.id }, hourAgo)]);
   if (perChat >= PANEL_CHAT_PER_HOUR || perStaff >= PANEL_STAFF_PER_HOUR) return fail(429, 'rate_limited');
 
-  const meta = { via: 'panel', staff_id: staff.id, staff_name: String(staff.full_name ?? '').slice(0, 120), client_id: input.client_id, mark_handled: !!input.mark_handled };
-  const ins = await store.insert({ chat_phone: chat.chat_phone, reference_id: ref, body: input.text, mode: config.mode, meta });
+  // The PDF is built before anything is written: an unreadable photo is a 400 and leaves no trace.
+  let document: { filename: string; base64: string } | undefined, attachment: { kind: 'pdf'; filename: string; pages: number; bytes: number } | undefined;
+  if (input.attachment) {
+    const built = photosToPdf(input.attachment.pages.map((page) => new Uint8Array(Buffer.from(page, 'base64'))));
+    if (!built.ok) return fail(400, 'invalid_request');
+    const filename = pdfFilename(input.attachment.filename);
+    document = { filename, base64: Buffer.from(built.pdf).toString('base64') };
+    attachment = { kind: 'pdf', filename, pages: built.pages, bytes: built.pdf.length };
+  }
+
+  const meta = { via: 'panel', staff_id: staff.id, staff_name: String(staff.full_name ?? '').slice(0, 120), client_id: input.client_id, mark_handled: !!input.mark_handled, ...(attachment ? { attachment } : {}) };
+  const ins = await store.insert({ chat_phone: chat.chat_phone, reference_id: ref, body: input.text, mode: config.mode, meta, ...(attachment ? { type: 'document' as const } : {}) });
   if (ins.status === 'duplicate') {
     const row = await store.byReference(ref);
     return { http: 200, body: { ok: true, state: 'duplicate', ...(row ? { message_id: row.id, prior_state: row.status } : {}) } };
   }
-  const auditMeta = { length: input.text.length, to_suffix: chat.chat_phone.slice(-4), client_id: input.client_id, mark_handled: !!input.mark_handled };
+  const auditMeta = { length: input.text.length, to_suffix: chat.chat_phone.slice(-4), client_id: input.client_id, mark_handled: !!input.mark_handled,
+    ...(attachment ? { attachment: { kind: attachment.kind, pages: attachment.pages, bytes: attachment.bytes } } : {}) };
   if (!await store.audit({ actor_id: staff.id, message_id: ins.id, metadata: { ...auditMeta, state: 'sending' } })) {
     await store.finish(ins.id, { status: 'failed', meta: { ...meta, error: 'audit_failed', provider_called: false } }, true);
     return fail(503, 'unavailable');
@@ -137,7 +164,7 @@ export async function sendPanelReply(input: ReplyInput, staff: { id: string; ful
     return fail(503, 'unavailable');
   }
 
-  const sent = await deps.send({ toPhone: `+${chat.chat_phone}`, body: input.text, referenceId: ref }).catch(() => ({ ok: false, error: 'send_uncertain' }) as { ok: boolean; id?: string; error?: string });
+  const sent = await deps.send({ toPhone: `+${chat.chat_phone}`, body: input.text, referenceId: ref, ...(document ? { document } : {}) }).catch(() => ({ ok: false, error: 'send_uncertain' }) as { ok: boolean; id?: string; error?: string });
   let state: PanelStatus = sent.ok ? 'sent' : sent.error === 'send_uncertain' ? 'uncertain' : 'failed';
   if (state === 'sent') await store.finish(ins.id, { status: 'sent', send_id: sent.id?.slice(0, 80) ?? null }, false).catch(() => null);
   else {
