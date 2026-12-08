@@ -24,6 +24,13 @@ function reasonLabel(r: string | null) {
 const fmt = (v: string | null) => v ? new Intl.DateTimeFormat('he-IL', { timeZone: 'Asia/Jerusalem', dateStyle: 'short', timeStyle: 'short' }).format(new Date(v)) : '';
 const local = (p: string) => p.startsWith('972') ? `0${p.slice(3)}` : p;
 const clean = (s: string | null) => String(s ?? '').replace(/[\u200b\u2063]/g, '');
+/** The PDF a staff reply carried (meta.attachment). Only its name, page count and size are kept, never the file. */
+function sentPdf(raw: unknown) {
+  const a = raw as { kind?: unknown; filename?: unknown; pages?: unknown; bytes?: unknown } | null;
+  if (!a || a.kind !== 'pdf' || typeof a.filename !== 'string' || typeof a.pages !== 'number' || typeof a.bytes !== 'number') return null;
+  const size = a.bytes >= 1_000_000 ? `${(a.bytes / 1_000_000).toFixed(1)} MB` : `${Math.max(1, Math.round(a.bytes / 1000))} KB`;
+  return { filename: clean(a.filename), pages: a.pages, size };
+}
 const PANEL_STATUS: Record<string, string> = {
   sending: 'בשליחה', failed: 'שליחה נכשלה: ההודעה לא נשלחה', uncertain: 'שליחה לא ודאית',
 };
@@ -79,7 +86,7 @@ export default async function Page({ searchParams }: { searchParams: { chat?: st
             {messages?.data?.slice().reverse().map((m) => {
               const shadow = m.direction === 'bot' && m.status === 'shadow';
               const mine = m.direction !== 'inbound';
-              const meta = m.meta as { via?: unknown; staff_name?: unknown; skip?: unknown } | null;
+              const meta = m.meta as { via?: unknown; staff_name?: unknown; skip?: unknown; attachment?: unknown } | null;
               const panel = m.direction === 'staff' && meta?.via === 'panel';
               const staffName = panel && typeof meta?.staff_name === 'string' ? clean(meta.staff_name).trim() : '';
               const panelStatus = panel && m.status !== 'sent' ? (PANEL_STATUS[m.status] ?? 'מצב השליחה אינו ידוע') : '';
@@ -89,12 +96,17 @@ export default async function Page({ searchParams }: { searchParams: { chat?: st
                 : shadow ? 'טיוטת בוט — לא נשלחה (מצב צל)'
                 : `בוט · ${({ sent: 'נשלח', sending: 'בשליחה', failed: 'שליחה נכשלה', uncertain: 'שליחה לא ודאית' } as Record<string, string>)[m.status] ?? m.status}`;
               const skip = typeof meta?.skip === 'string' ? meta.skip : '';
+              const pdf = panel ? sentPdf(meta?.attachment) : null;
               return <li key={m.id} id={`wa-inbox-message-${m.id}`} tabIndex={panel ? -1 : undefined}
                 className={`flex scroll-m-4 rounded-2xl focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-teal-700 ${mine ? 'justify-end' : 'justify-start'}`}>
                 <div className={`min-w-0 max-w-[85%] rounded-2xl border p-3 text-sm ${panel && m.status === 'failed' ? 'border-red-300 bg-red-50' : panel && m.status === 'uncertain' ? 'border-amber-300 bg-amber-50' : shadow ? 'border-dashed border-amber-500 bg-amber-50' : m.direction === 'inbound' ? 'border-slate-200 bg-white' : m.direction === 'staff' ? 'border-sky-200 bg-sky-50' : 'border-teal-200 bg-teal-50'}`}>
-                  <p className="mb-1 break-words text-xs font-semibold text-slate-600">{label}{staffName && <> · <bdi>{staffName}</bdi></>} · {fmt(m.created_at)}{m.type !== 'chat' && ` · ${m.type}`}</p>
+                  <p className="mb-1 break-words text-xs font-semibold text-slate-600">{label}{staffName && <> · <bdi>{staffName}</bdi></>} · {fmt(m.created_at)}{m.type !== 'chat' && !pdf && ` · ${m.type}`}</p>
                   {panelStatus && <p className={`mb-1 text-xs font-bold ${m.status === 'failed' ? 'text-red-800' : m.status === 'uncertain' ? 'text-amber-900' : 'text-slate-700'}`}>{panelStatus}</p>}
-                  <p className="whitespace-pre-wrap break-words"><bdi>{clean(m.body) || `[${m.type}]`}</bdi></p>
+                  {pdf && <p className="mb-1 break-words rounded-lg border border-sky-200 bg-white px-2 py-1.5 text-sm text-slate-800">
+                    <span className="font-semibold">מסמך PDF מצורף:</span> <bdi>{pdf.filename}</bdi>
+                    <span className="text-slate-600"> · {pdf.pages === 1 ? 'עמוד אחד' : `${pdf.pages} עמודים`} · <bdi dir="ltr">{pdf.size}</bdi></span>
+                  </p>}
+                  {(!pdf || clean(m.body)) && <p className="whitespace-pre-wrap break-words"><bdi>{clean(m.body) || `[${m.type}]`}</bdi></p>}
                   {m.direction === 'inbound' && skip && <p className="mt-1 text-xs text-slate-500">ללא מענה אוטומטי: {({ paused: 'הבוט מושהה', needs_staff: 'ממתין לצוות', ai_failed: 'הבוט לא הצליח לנסח', chat_cap: 'מכסת שיחה', global_cap: 'מכסה כללית' } as Record<string, string>)[skip] ?? skip}</p>}
                 </div>
               </li>;

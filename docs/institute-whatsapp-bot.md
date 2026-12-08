@@ -138,11 +138,20 @@ existing 1:1 chat (`@c.us`, not internal/ignored numbers) from the institute sen
   the insert; concurrent requests can exceed them slightly.
 - **Audit:** `institute_wa_staff_reply` before the send (no audit, no send) and after it with the final state; metadata
   has length, last 4 digits, state and client_id only.
+- **Photographed document (optional):** `attachment: { filename, pages: base64 JPEG[] }`. The reply box re-encodes each
+  photo in the browser (upright, white background, 2000 px for up to three pages, 1600 px for four to six) and the
+  server builds one PDF from them (`lib/institute-wa/photo-pdf.ts`: A4 page per photo, EXIF/GPS/comments removed, no
+  dates) and sends it with `messages/document`; the text becomes the optional caption (up to 1,024 characters).
+  Limits: 6 pages, 1 MB per page, 3 MB in total (the platform refuses request bodies over 4.5 MB). Anything that is
+  not a plain 8-bit grey/colour JPEG is a 400 before any row, pause or audit. Neither the photos nor the PDF are
+  stored: the row has `type 'document'`, the caption as body and `meta.attachment = { kind, filename, pages, bytes }`;
+  the audit has pages and bytes only. Not yet verified against the provider: whether the echo of a document carries
+  our referenceId. If it does not, the echo is recorded as a second "written on the phone" row (see Echo above).
 
 ## Tests
 
 `npm run test:institute-wa` — guards, dedupe, modes, caps, takeover, echo
 recognition, JSON validation and message composition, against the real
 migration in PGlite. No network calls and no WhatsApp messages.
-`npm run test:institute-wa-panel` — panel replies: validation, chat checks, idempotency, timeout/failure, rate limits
-and webhook echo dedupe, using the real adapters over a minimal PostgREST-like builder on PGlite.
+`npm run test:institute-wa-panel` — panel replies: validation, chat checks, idempotency, timeout/failure, rate limits,
+webhook echo dedupe and photographed documents (PDF structure, metadata removal, refusals), using the real adapters over a minimal PostgREST-like builder on PGlite.
