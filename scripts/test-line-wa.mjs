@@ -127,6 +127,18 @@ test('clinic texts: hours from the booking engine, blood tests Wednesday only, n
   assert.doesNotMatch(all, /₪|ש"ח|ש״ח|שקל|شيكل|מכבי|כללית|מאוחדת|לאומית|مكابي|كلاليت|קופ[הת]/);
   assert.match(clinic.CLINIC_TEMPLATES.institute.he, /054-402-0043/);
   assert.match(clinic.clinicSystemPrompt('he', false), /לעולם אין לנקוב במחירים או בכללי קופות חולים/);
+  // Wednesday evening is the institute (ADHD clinic), not pediatrics; Tuesday evening stays pediatrics.
+  assert.match(he, /רביעי בערב \(16:00–20:00\) הרופא נמצא במכון.*054-402-0043/);
+  assert.match(clinic.hoursMessage('ar'), /الأربعاء المسا \(16:00–20:00\).*054-402-0043/);
+  assert.doesNotMatch(he, /רביעי: [^\n]*16:00/);
+  assert.equal(clinic.routeClinic('אתם פתוחים ברביעי בערב?').kind, 'hours');
+  assert.equal(clinic.routeClinic('فاتحين الأربعاء المسا؟').kind, 'hours');
+  assert.equal(clinic.routeClinic('יש תור ביום רביעי ב-16:00?').kind, 'hours');
+  const prompt = clinic.clinicSystemPrompt('he', false);
+  assert.match(prompt, /ביום רביעי 16:00–20:00 הרופא במכון/);
+  assert.match(prompt, /יום שלישי 16:00–20:00 הוא כן מרפאת ילדים/);
+  assert.match(prompt, /בדיקות דם: רק ביום רביעי 07:30–09:00/);
+  assert.doesNotMatch(clinic.CLINIC_TEMPLATES.bloodHours.he + clinic.CLINIC_TEMPLATES.bloodQuestion.he, /צום|זכא|הפני|מחיר/);
   // Slots: future only, one per day, max three.
   const slots = ['2026-12-08T10:05:00Z', '2026-12-08T15:00:00Z', '2026-12-08T15:10:00Z', '2026-12-10T15:00:00Z', '2026-12-11T08:00:00Z', '2026-12-12T08:00:00Z'];
   assert.deepEqual(clinic.pickSlots(slots, now), ['2026-12-08T15:00:00Z', '2026-12-10T15:00:00Z', '2026-12-11T08:00:00Z']);

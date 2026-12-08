@@ -32,6 +32,7 @@ Optional per line (prefix `CLINIC_WA_` / `PERSONAL_WA_`): `CHAT_CAP` (5 / 2), `C
 Deterministic routing first (`lib/line-wa/clinic.ts`), model only for general questions:
 urgent → call the clinic 04-871-7911 / 101 + flag; MOXO/ADHD/institute → institute WhatsApp 054-402-0043 + `institute_handoff`;
 blood tests → only "Wednesday 07:30–09:00" (fasting/referral/price/results → "the team will reply" + `blood_test_question`);
+Wednesday evening: pediatrics is Wed 10:00–13:30 only (+ blood tests 07:30–09:00). Wed 16:00–20:00 the doctor is at the institute (ADHD clinic), even though the public site lists it under the pediatrics address; the bot says so and gives 054-402-0043. Tuesday 16:00–20:00 stays pediatrics.
 prescriptions/letters/referrals/forms → acknowledge + booking-page link + `doctor_request: <kind>` + owner task;
 existing appointment changes → `appointment_change` (cancel via the personal link, no self-reschedule);
 call-back requests → `callback`; medical questions → no advice + `medical_question`;
