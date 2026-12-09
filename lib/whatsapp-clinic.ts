@@ -50,14 +50,14 @@ export async function senderIdentity(kind: SenderKind, fresh = false): Promise<C
 export const clinicWhatsAppIdentity = (fresh = false) => senderIdentity('clinic', fresh);
 export const doctorWhatsAppIdentity = (fresh = false) => senderIdentity('doctor', fresh);
 
-export async function sendFromSender(kind: SenderKind, args: { toPhone: string; body: string }): Promise<{ ok: boolean; id?: string; error?: string }> {
+export async function sendFromSender(kind: SenderKind, args: { toPhone: string; body: string; referenceId?: string }): Promise<{ ok: boolean; id?: string; error?: string }> {
   const identity = await senderIdentity(kind);
   if (identity !== 'verified') return { ok: false, error: `${kind}_whatsapp_${identity}` };
   const c = creds(kind)!;
   try {
     const res = await fetch(`${BASE}/${c.instance}/messages/chat`, {
       method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ token: c.token, to: args.toPhone, body: args.body, priority: '10' }).toString(),
+      body: new URLSearchParams({ token: c.token, to: args.toPhone, body: args.body, priority: '10', ...(args.referenceId ? { referenceId: args.referenceId } : {}) }).toString(),
       redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(10000),
     });
     const data = await res.json().catch(() => ({}));
@@ -65,7 +65,7 @@ export async function sendFromSender(kind: SenderKind, args: { toPhone: string; 
     return { ok: true, id: String(data.id) };
   } catch { return { ok: false, error: 'send_uncertain' }; }
 }
-export const sendClinicWhatsAppText = (args: { toPhone: string; body: string }) => sendFromSender('clinic', args);
+export const sendClinicWhatsAppText = (args: { toPhone: string; body: string; referenceId?: string }) => sendFromSender('clinic', args);
 export const sendDoctorWhatsAppText = (args: { toPhone: string; body: string }) => sendFromSender('doctor', args);
 
 /** Sender for clinic confirmations/reminders: the clinic number, else the doctor's number, else the institute. */
