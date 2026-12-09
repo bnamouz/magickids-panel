@@ -12,6 +12,8 @@ export async function sendWhatsAppText(args: {
   toPhone: string;   // E.164, e.g. +972541234567
   body: string;
   priority?: number;
+  /** Optional UltraMsg referenceId, echoed back in webhooks ('mksys-' = automated send, see lib/line-wa). */
+  referenceId?: string;
 }): Promise<{ ok: boolean; id?: string; error?: string }> {
   const instance = process.env.ULTRAMSG_INSTANCE_ID;
   const token = process.env.ULTRAMSG_TOKEN;
@@ -25,6 +27,7 @@ export async function sendWhatsAppText(args: {
     to: args.toPhone,
     body: args.body,
     priority: String(args.priority ?? 10),
+    ...(args.referenceId ? { referenceId: args.referenceId } : {}),
   });
 
   try {

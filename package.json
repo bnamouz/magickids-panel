@@ -18,6 +18,7 @@
     "test:sarah-moxo": "node --test scripts/test-sarah-moxo.mjs",
     "test:institute-wa": "node --test scripts/test-institute-wa.mjs",
     "test:institute-wa-panel": "node --test scripts/test-institute-wa-panel.mjs",
+    "test:line-wa": "node --test scripts/test-line-wa.mjs",
     "test:clinic-templates": "node --test scripts/test-clinic-templates.mjs",
     "test:prescriptions": "node --test scripts/test-prescriptions.mjs",
     "test:moxo-referral": "node --test scripts/test-moxo-referral.mjs",

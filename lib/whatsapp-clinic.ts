@@ -5,6 +5,8 @@
  * Clinic confirmations and reminders prefer clinic → doctor → institute (see preferredClinicSender);
  * clinic-patient messages and doctor-request replies default to the doctor's number.
  */
+import { systemReferenceId } from '@/lib/whatsapp-system-ref';
+
 export type SenderKind = 'clinic' | 'doctor';
 export type ClinicIdentity = 'verified' | 'not_configured' | 'identity_mismatch' | 'identity_unavailable';
 const BASE = 'https://api.ultramsg.com';
@@ -50,14 +52,14 @@ export async function senderIdentity(kind: SenderKind, fresh = false): Promise<C
 export const clinicWhatsAppIdentity = (fresh = false) => senderIdentity('clinic', fresh);
 export const doctorWhatsAppIdentity = (fresh = false) => senderIdentity('doctor', fresh);
 
-export async function sendFromSender(kind: SenderKind, args: { toPhone: string; body: string }): Promise<{ ok: boolean; id?: string; error?: string }> {
+export async function sendFromSender(kind: SenderKind, args: { toPhone: string; body: string; referenceId?: string }): Promise<{ ok: boolean; id?: string; error?: string }> {
   const identity = await senderIdentity(kind);
   if (identity !== 'verified') return { ok: false, error: `${kind}_whatsapp_${identity}` };
   const c = creds(kind)!;
   try {
     const res = await fetch(`${BASE}/${c.instance}/messages/chat`, {
       method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ token: c.token, to: args.toPhone, body: args.body, priority: '10' }).toString(),
+      body: new URLSearchParams({ token: c.token, to: args.toPhone, body: args.body, priority: '10', ...(args.referenceId ? { referenceId: args.referenceId } : {}) }).toString(),
       redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(10000),
     });
     const data = await res.json().catch(() => ({}));
@@ -65,8 +67,8 @@ export async function sendFromSender(kind: SenderKind, args: { toPhone: string; 
     return { ok: true, id: String(data.id) };
   } catch { return { ok: false, error: 'send_uncertain' }; }
 }
-export const sendClinicWhatsAppText = (args: { toPhone: string; body: string }) => sendFromSender('clinic', args);
-export const sendDoctorWhatsAppText = (args: { toPhone: string; body: string }) => sendFromSender('doctor', args);
+export const sendClinicWhatsAppText = (args: { toPhone: string; body: string; referenceId?: string }) => sendFromSender('clinic', args);
+export const sendDoctorWhatsAppText = (args: { toPhone: string; body: string; referenceId?: string }) => sendFromSender('doctor', args);
 
 /** Sender for clinic confirmations/reminders: the clinic number, else the doctor's number, else the institute. */
 export async function preferredClinicSender(): Promise<{ sender: 'clinic' | 'doctor' | 'institute'; fallbackReason: string | null }> {
@@ -77,14 +79,15 @@ export async function preferredClinicSender(): Promise<{ sender: 'clinic' | 'doc
   return { sender: 'institute', fallbackReason: `clinic_${clinic},doctor_${doctor}` };
 }
 
-/** Clinic-side messages (Nour, pediatrics): clinic number first, then the doctor's number, then the institute as last resort. */
+/** Clinic-side messages (Nour, pediatrics): clinic number first, then the doctor's number, then the institute as last resort.
+ *  All callers are automated, so clinic/doctor sends carry a system referenceId (the institute fallback does not). */
 export async function sendClinicPreferred(args: { toPhone: string; body: string }): Promise<{ ok: boolean; id?: string; error?: string; sender: 'clinic' | 'doctor' | 'institute'; fallbackReason: string | null }> {
   const pref = await preferredClinicSender();
   if (pref.sender === 'institute') {
     const { sendInstituteWhatsAppText } = await import('@/lib/whatsapp-ultramsg');
     return { ...(await sendInstituteWhatsAppText(args)), ...pref };
   }
-  return { ...(await sendFromSender(pref.sender, args)), ...pref };
+  return { ...(await sendFromSender(pref.sender, { ...args, referenceId: systemReferenceId() })), ...pref };
 }
 
 /** Raw provider account status (e.g. "authenticated"/"connected", "standby" = phone offline, "qr"/"init" = needs a new QR scan). */

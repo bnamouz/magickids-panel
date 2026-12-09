@@ -1,0 +1,57 @@
+# Clinic and personal WhatsApp bots (054-349-6656, 050-995-5137)
+
+Two more auto-reply bots on the institute bot's engine (`docs/institute-whatsapp-bot.md`). Code: `lib/line-wa/*`,
+webhooks `app/api/whatsapp/clinic/webhook` and `app/api/whatsapp/personal/webhook`, inbox `/admin/whatsapp-inbox?line=clinic|personal`.
+The institute bot is unchanged.
+
+| Line | Number | UltraMsg creds | Webhook secret | Mode |
+|---|---|---|---|---|
+| clinic | 054-349-6656 | `CLINIC_ULTRAMSG_INSTANCE_ID` / `CLINIC_ULTRAMSG_TOKEN` | `CLINIC_WA_WEBHOOK_SECRET` | `CLINIC_WA_AUTOREPLY` |
+| personal | 050-995-5137 | `ULTRAMSG_INSTANCE_ID` / `ULTRAMSG_TOKEN` | `PERSONAL_WA_WEBHOOK_SECRET` | `PERSONAL_WA_AUTOREPLY` |
+
+Modes: `off` (log only), `shadow` (default: drafts stored, nothing sent, owner tasks only recorded), `on`.
+Optional per line (prefix `CLINIC_WA_` / `PERSONAL_WA_`): `CHAT_CAP` (5 / 2), `CHAT_WINDOW_MINUTES` (60), `GLOBAL_CAP` (60 / 20 per hour),
+`TAKEOVER_HOURS` (12), `IGNORE` (extra numbers). `LINE_WA_MODEL` (default `INSTITUTE_WA_MODEL` or `gpt-4o-mini`).
+
+## Safety model (same as the institute bot)
+
+- Never forwards. The only outbound action is a reply to the 1:1 chat that wrote, from that line's own verified sender
+  (`sendFromSender` checks the provider identity). Hand-offs = tell the sender the right number + flag for staff.
+- Ignored: groups, status/broadcast, newsletters, `@lid`, all three own numbers (972544020043, 972509955137, 972543496656) and
+  the 163969486553100 alias, `*_IGNORE`, internal names, bot envelopes/marker, and events whose own side is not this line.
+- Dedupe by provider id (unique per line), `mkbot-` referenceId + invisible marker for echo detection, atomic caps,
+  30-minute identical-reply burst guard and per-chat stop in SQL `line_wa_reserve_reply`.
+- Takeover: a human message typed on the phone pauses the bot in that chat for 12h.
+  Automated system sends (`notifyOnce` for clinic/doctor/shared senders, `sendClinicPreferred`: confirmations, reminders,
+  voice bookings, Maccabi notices, Nour summaries) now carry an `mksys-` referenceId and do NOT pause the chat, so the bot
+  still answers patients who reply to them. Other sends without a reference (e.g. doctor-request replies by staff) count as human.
+- Fail closed: model failure → nothing sent + flag. Send timeout → `uncertain`, never resent.
+
+## Clinic bot
+
+Deterministic routing first (`lib/line-wa/clinic.ts`), model only for general questions:
+urgent → call the clinic 04-871-7911 / 101 + flag; MOXO/ADHD/institute → institute WhatsApp 054-402-0043 + `institute_handoff`;
+blood tests → only "Wednesday 07:30–09:00" (fasting/referral/price/results → "the team will reply" + `blood_test_question`);
+Wednesday evening: pediatrics is Wed 10:00–13:30 only (+ blood tests 07:30–09:00). Wed 16:00–20:00 the doctor is at the institute (ADHD clinic), even though the public site lists it under the pediatrics address; the bot says so and gives 054-402-0043. Tuesday 16:00–20:00 stays pediatrics.
+prescriptions/letters/referrals/forms → acknowledge + booking-page link + `doctor_request: <kind>` + owner task;
+existing appointment changes → `appointment_change` (cancel via the personal link, no self-reschedule);
+call-back requests → `callback`; medical questions → no advice + `medical_question`;
+booking → up to 3 real free slots from `getSlots('pediatrics')` + link (never books in chat); hours → from
+`lib/booking/schedule.ts` + `clinic_day_overrides`, address from `lib/addresses.ts`. Never mentions prices or HMO rules.
+
+## Personal bot
+
+- Patient = phone in `clinic_patients` (phone1/phone2) or `parents`. Friends, family, unknown non-clinical senders and any
+  doubt → silence, stored only, no flag, no model call, no transcription.
+- Clearly clinical text (or a known patient whose message a strict classifier calls clinic/institute) → one polite redirect to
+  054-349-6656 (MOXO/institute → 054-402-0043).
+- Explicit insistence on the doctor, or writing again about a clinical matter after a redirect → `owner_requested`, bot stopped
+  in that chat (`bot_stopped_at`), owner task. "Resume" in the inbox clears the stop.
+- The personal tab is admin-only and lists only chats where the bot acted or that were flagged.
+
+## Owner tasks (`wa_calendar_tasks`)
+
+Flags `doctor_request`, `owner_requested`, `callback` insert one open row per chat and reason: line, chat, first name, last 4 digits,
+reason, summary (request type only, no message text). In mode `on`, `doctor_request` / `owner_requested` are also created
+right away as a Google Task for the owner (`createNourTask`, same as `POST /api/nour/create-task`) and marked `synced_at`.
+Rows with `mode='on'` and `synced_at is null` are for an external calendar process; `mode='shadow'` rows are records only.
