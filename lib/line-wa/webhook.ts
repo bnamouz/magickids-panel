@@ -5,7 +5,7 @@ import { transcribeVoice } from '@/lib/institute-wa/reply';
 import { sendFromSender } from '@/lib/whatsapp-clinic';
 import { type Line, LINE_INFO, readLineConfig } from './guards';
 import { processLineEvent, type LineDeps } from './process';
-import { lineStore } from './store';
+import { lineStore, loadApprovedFaq } from './store';
 import { clinicModelReply, classifyPersonal } from './model';
 
 const ok = (extra: Record<string, unknown> = {}) => NextResponse.json({ ok: true, ...extra }, { headers: { 'Cache-Control': 'no-store' } });
@@ -49,6 +49,7 @@ export async function handleLineWebhook(req: NextRequest, line: Line) {
     },
     ...(line === 'clinic' ? {
       clinicModel: (messages) => clinicModelReply(messages),
+      faq: () => loadApprovedFaq(db, 'clinic'),
       slots: async () => { const { getSlots } = await import('@/lib/booking/server'); return getSlots('pediatrics'); },
       overrides: async () => { const { loadOverrides } = await import('@/lib/booking/overrides'); return loadOverrides('pediatrics', undefined, 8); },
     } : {

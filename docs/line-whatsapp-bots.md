@@ -37,7 +37,8 @@ prescriptions/letters/referrals/forms → acknowledge + booking-page link + `doc
 existing appointment changes → `appointment_change` (cancel via the personal link, no self-reschedule);
 call-back requests → `callback`; medical questions → no advice + `medical_question`;
 booking → up to 3 real free slots from `getSlots('pediatrics')` + link (never books in chat); hours → from
-`lib/booking/schedule.ts` + `clinic_day_overrides`, address from `lib/addresses.ts`. Never mentions prices or HMO rules.
+`lib/booking/schedule.ts` + `clinic_day_overrides`, address from `lib/addresses.ts`. Never mentions prices or HMO rules
+except those published on the site, verbatim, from the knowledge base below.
 
 ## Personal bot
 
@@ -47,7 +48,33 @@ booking → up to 3 real free slots from `getSlots('pediatrics')` + link (never 
   054-349-6656 (MOXO/institute → 054-402-0043).
 - Explicit insistence on the doctor, or writing again about a clinical matter after a redirect → `owner_requested`, bot stopped
   in that chat (`bot_stopped_at`), owner task. "Resume" in the inbox clears the stop.
+- A patient asking for results/diagnoses/appointments → privacy note + redirect to 054-349-6656, flagged
+  `private_data_request: <kind>`. A patient asking hours or how to book → the redirect plus the weekly hours/address or the
+  booking link (public info only).
 - The personal tab is admin-only and lists only chats where the bot acted or that were flagged.
+
+## Knowledge base and privacy
+
+The model answers in the name of Dr. Baseem Namouz's clinic, only from public information:
+
+- Site knowledge — `lib/line-wa/knowledge/site.ts`: curated Hebrew/Arabic facts from magickidsinstitute.com and
+  drbaseem.com (address, contact, booking, doctor requests, services, the doctor, ADHD/MOXO, private care, child
+  development, emergency), each with its source URL. Hours are not copied: they come from `lib/booking/schedule.ts`
+  (the test checks them against the published hours). Prices/HMO rules only where the site publishes them
+  (`published_price`). Excluded: the owner's personal number, medical articles, outdated third-party listings.
+- Approved FAQ — table `line_wa_knowledge` (migration `20261210120000_line_wa_knowledge.sql`). Candidates were extracted
+  read-only from past staff/owner answers in both lines' chat history, anonymised (no names, phones, IDs, visit dates,
+  diagnoses or results) and inserted with `approved = false`. Only `approved = true` rows (line = this line or `both`)
+  reach the prompt (`loadApprovedFaq`, cached 5 minutes), scrubbed again for numbers/e-mails. The table rejects any entry
+  with a 7+ digit run. To approve, edit if needed and run
+  `update public.line_wa_knowledge set approved = true where slug = '<slug>';` (`approved_at` is set automatically).
+  Approved FAQ answers are used only for the model's general route; deterministic routes (urgent, blood details, doctor
+  requests…) are unchanged.
+- Privacy guard — `lib/line-wa/privacy.ts`. Input: requests for results, diagnoses, someone's appointment/visit, or contact
+  / ID details of any person → fixed polite template (he/ar), flag `private_data_request: <results|other_person|personal_details>`,
+  no model call (checked right after urgent). Output: a model reply with a phone/ID-like number or e-mail that is not a public
+  clinic contact (04-871-7911, 054-349-6656, 054-402-0043, *3555, 101, magickids@magickidsinstitute.com) is never sent;
+  the staff template goes out and the chat is flagged `model_needs_staff: privacy_blocked: …`. The bot never asks for an ID.
 
 ## Owner tasks (`wa_calendar_tasks`)
 

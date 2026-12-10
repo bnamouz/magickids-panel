@@ -11,12 +11,18 @@
  *    (confirmations, reminders, Maccabi notices) carry an 'mksys-' referenceId and do not pause it.
  *  - Per-chat and global caps, the burst guard and the per-chat stop are enforced atomically in SQL.
  *  - Model failure → nothing sent, flagged. Send timeout → 'uncertain', never resent.
+ *  - Privacy: requests for patient-specific data (results, diagnoses, anyone's appointments or details)
+ *    get a fixed template and a staff flag; model replies carrying non-public numbers/e-mails are blocked.
+ *    The model sees only public site knowledge and owner-approved FAQ answers.
  */
 import { type BotConfig, type WaEvent, classifyOutgoing, detectLanguage, isTextMessage, isVoiceMessage } from '@/lib/institute-wa/guards';
 import type { DayOverrides } from '@/lib/booking/schedule';
 import { type Line, lineIgnoreReason } from './guards';
 import { type CalendarReason, type CalendarTask, type RequestKind, buildCalendarTask } from './calendar';
-import { CLINIC_TEMPLATES, type ChatMessage, type ClinicModelReply, buildClinicMessages, bookingMessage, clinicFlagReason, hoursMessage, mentionsBooking, pickSlots, routeClinic, withMarker } from './clinic';
+import { CLINIC_TEMPLATES, type ChatMessage, type ClinicModelReply, buildClinicMessages, bookingMessage, clinicFlagReason, hoursMessage, mentionsBooking, pickSlots, routeClinic, weeklyHours, withMarker } from './clinic';
+import { PRIVACY_TEMPLATES, privateDataRequest } from './privacy';
+import type { FaqEntry } from './knowledge/faq';
+import { ADDRESS } from '@/lib/addresses';
 import { PERSONAL_TEMPLATES, type PersonalClass, isInsistence, personalClassifierMessages, personalTopic } from './personal';
 import { botLinkUrl } from '@/lib/institute-wa/reply';
 
@@ -65,6 +71,8 @@ export type LineDeps = {
   overrides?: () => Promise<DayOverrides>;
   /** Google Task for the owner (createNourTask). Called only in mode 'on'. */
   ownerTask?: OwnerTask;
+  /** Clinic: owner-approved FAQ answers (line_wa_knowledge, approved=true only). */
+  faq?: () => Promise<FaqEntry[]>;
 };
 
 export type Outcome = { action: string; reason?: string; reply?: string };
@@ -181,6 +189,7 @@ async function decideClinic(e: WaEvent, text: string, lang: 'he' | 'ar', flagged
   const link = `${lang === 'ar' ? 'حجز دور في عيادة الأطفال' : 'קביעת תור במרפאת הילדים'}:\n${botLinkUrl('pediatrics_booking', lang)}`;
   switch (route.kind) {
     case 'urgent': return { reply: CLINIC_TEMPLATES.urgent[lang], flag };
+    case 'private': return { reply: PRIVACY_TEMPLATES.clinic[lang], flag: `${flag}: ${route.privateKind}` };
     case 'institute': return { reply: CLINIC_TEMPLATES.institute[lang], flag };
     case 'blood': return { reply: route.detail ? CLINIC_TEMPLATES.bloodQuestion[lang] : CLINIC_TEMPLATES.bloodHours[lang], flag };
     case 'doctor': return { reply: `${CLINIC_TEMPLATES.doctor[lang]}\n${botLinkUrl('pediatrics_booking', lang)}`, flag, calendar: { reason: 'doctor_request', kind: route.requestKind } };
@@ -198,7 +207,8 @@ async function decideClinic(e: WaEvent, text: string, lang: 'he' | 'ar', flagged
     default: {
       if (!deps.clinicModel) return { flag: 'ai_failed', skip: 'ai_failed' };
       const history = await deps.store.history(e.chatPhone, 8, claimedId);
-      const m = await deps.clinicModel(buildClinicMessages(lang, history, text, flagged)).catch(() => null);
+      const faq = deps.faq ? (await withTimeout(deps.faq(), 4000).catch(() => null)) ?? [] : [];
+      const m = await deps.clinicModel(buildClinicMessages(lang, history, text, flagged, faq)).catch(() => null);
       if (!m) return { flag: 'ai_failed', skip: 'ai_failed' };
       if (flagged && (m.needs_staff || !m.reply)) return { skip: 'needs_staff' };
       if (m.needs_staff) return { reply: m.reply || CLINIC_TEMPLATES.staff[lang], flag: (m.reason ? `model_needs_staff: ${m.reason}` : 'model_needs_staff').slice(0, 200) };
@@ -227,7 +237,20 @@ async function decidePersonal(e: WaEvent, text: string, lang: 'he' | 'ar', flagg
   // Asked again after we already redirected them: hand the chat to the owner, no further bot replies.
   if (redirected) return ownerRequested;
   if (flagged) return { skip: 'needs_staff' };
-  return { reply: PERSONAL_TEMPLATES[topic][lang] };
+  // A patient asking for results/diagnoses/appointments: nothing disclosed, polite privacy note, owner sees the flag.
+  const privateKind = privateDataRequest(text);
+  if (privateKind) return { reply: PRIVACY_TEMPLATES.personal[lang], flag: `private_data_request: ${privateKind}` };
+  return { reply: personalRedirect(topic, text, lang) };
+}
+
+/** The redirect, plus public clinic info (hours/address or the booking link) when that is what was asked. */
+function personalRedirect(topic: 'clinic' | 'institute', text: string, lang: 'he' | 'ar') {
+  const base = PERSONAL_TEMPLATES[topic][lang];
+  if (topic !== 'clinic') return base;
+  const route = routeClinic(text).kind;
+  if (route === 'booking') return `${base}\n\n${lang === 'ar' ? 'حجز دور في عيادة الأطفال' : 'קביעת תור במרפאת הילדים'}:\n${botLinkUrl('pediatrics_booking', lang)}`;
+  if (route === 'hours') return `${base}\n\n${lang === 'ar' ? `عيادة الأطفال، ${ADDRESS.pediatrics.ar}` : `מרפאת הילדים, ${ADDRESS.pediatrics.he}`}:\n${weeklyHours(lang).join('\n')}`;
+  return base;
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
