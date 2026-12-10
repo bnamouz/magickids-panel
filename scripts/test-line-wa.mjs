@@ -445,3 +445,146 @@ test('lines are isolated: same phone on clinic and personal keeps separate chats
   assert.equal(r.result, 'ok');
   assert.equal((await pg.query("select count(*)::int n from line_wa_messages where line='clinic' and direction='bot'")).rows[0].n, 0);
 });
+
+// ---------- Knowledge base and privacy guard ----------
+const privacy = compile('lib/line-wa/privacy.ts');
+const site = compile('lib/line-wa/knowledge/site.ts');
+const faqMod = compile('lib/line-wa/knowledge/faq.ts');
+const KNOWLEDGE_MIGRATION = 'supabase/migrations/20261210120000_line_wa_knowledge.sql';
+
+test('site knowledge: public facts only, every entry sourced, hours from the booking engine', () => {
+  const all = site.SITE_KNOWLEDGE;
+  assert.ok(all.length >= 12);
+  for (const k of all) {
+    assert.ok(k.he && k.ar && k.topic, k.id);
+    assert.match(k.source, /^(https:\/\/(magickidsinstitute\.com|drbaseem\.com)\/|lib\/)/, k.id);
+    // Prices / HMO rules only in entries marked as published on the site, with a public URL.
+    if (/₪|מכבי|מבוטחי|מאוחדת|לאומית|קופ/.test(k.he)) { assert.equal(k.published_price || k.id === 'booking' || k.id === 'doctor_request', true, k.id); assert.match(k.source, /^https:\/\//, k.id); }
+  }
+  const text = site.siteKnowledgeText('he') + site.siteKnowledgeText('ar');
+  assert.match(text, /04-871-7911/); assert.match(text, /054-349-6656/); assert.match(text, /תופיק זיאד 21/);
+  // The owner's personal number (published on drbaseem.com/contact) is never part of the bot's knowledge.
+  assert.doesNotMatch(text, /050-?995-?5137|0509955137/);
+  assert.doesNotMatch(text, /\d{7,}/);
+  // Published hours on magickidsinstitute.com/he/booking.html match lib/booking/schedule.ts.
+  assert.deepEqual(clinic.weeklyHours('he'), ['ראשון: סגור', 'שני: 10:00–15:30', 'שלישי: 16:00–20:00', 'רביעי: 10:00–13:30 (בדיקות דם 07:30–09:00)', 'חמישי: 17:00–20:00', 'שישי: 09:30–12:30', 'שבת: 09:30–12:30']);
+});
+
+test('privacy: requests for results, diagnoses, others\' appointments or details are detected (he/ar)', () => {
+  for (const s of ['מה התוצאות של בדיקת הדם?', 'הגיעו תשובות הבדיקה?', 'מה האבחנה של הבן שלי', 'מתי התור של אחמד?', 'תשלחו לי את הטלפון של המורה', 'מה ת.ז של הילד שלי', 'שו طلع بالفحص؟ بدي النتائج', 'وصلت نتيجة التحليل؟', 'شو التشخيص؟', 'بدي رقم تلفون ام سامي', 'ابن اختي اجا عندكم اليوم؟'])
+    assert.ok(privacy.privateDataRequest(s), s);
+  for (const s of ['מתי אתם פתוחים?', 'יש תור פנוי מחר?', 'מה הכתובת?', 'ايمتى فاتحين؟', 'بدي احجز دور', 'צריך מרשם'])
+    assert.equal(privacy.privateDataRequest(s), null, s);
+  assert.equal(clinic.routeClinic('מה התוצאות של בדיקת הדם?').kind, 'private');
+  assert.equal(clinic.routeClinic('דחוף! מה התוצאות?').kind, 'urgent');
+  assert.equal(clinic.clinicFlagReason({ kind: 'private', privateKind: 'results' }), 'private_data_request');
+  for (const l of ['he', 'ar']) assert.doesNotMatch(privacy.PRIVACY_TEMPLATES.clinic[l] + privacy.PRIVACY_TEMPLATES.personal[l], /₪|מכבי|קופ|\d{7,}/);
+});
+
+test('privacy: model replies with non-public numbers or e-mails are blocked', () => {
+  assert.equal(privacy.replyLeak('התקשרו 04-871-7911 או וואטסאפ 054-349-6656, במכון 054-402-0043, בחירום 101.'), null);
+  assert.equal(privacy.replyLeak('כתבו ל-magickids@magickidsinstitute.com'), null);
+  assert.equal(privacy.replyLeak('מספר הטלפון של אמא שלו 052-123-4567'), 'phone_or_id');
+  assert.equal(privacy.replyLeak('ת.ז 203456789'), 'id_number');
+  assert.equal(privacy.replyLeak('השלב השני ב-050 995 5137'), 'phone_or_id');
+  assert.equal(privacy.replyLeak('כתבו ל-someone@gmail.com'), 'email');
+  const v = clinic.validateClinicModel({ reply: 'הטלפון של המורה 0521234567', needs_staff: false, reason: '' });
+  assert.deepEqual(v, { reply: '', needs_staff: true, reason: 'privacy_blocked: phone_or_id' });
+  assert.equal(privacy.scrubPersonal('שלחו ל 0521234567 או 04-871-7911'), 'שלחו ל [מספר] או 04-871-7911');
+});
+
+test('clinic: private-data request → privacy template + staff flag, no model call; flagged chat stays silent', async () => {
+  const t = await setup('clinic');
+  const r = await processLineEvent(ev({ body: 'הגיעו התוצאות של בדיקת הדם של הבת שלי?' }), t.deps());
+  assert.equal(r.action, 'sent');
+  assert.equal(r.reply.replace(ig.BOT_MARKER, ''), privacy.PRIVACY_TEMPLATES.clinic.he);
+  assert.equal((await chat(t)).staff_reason, 'private_data_request: results');
+  const a = await processLineEvent(ev({ from: '972501000009@c.us', body: 'بدي أعرف شو التشخيص تبع ابني' }), t.deps());
+  assert.equal(a.reply.replace(ig.BOT_MARKER, ''), privacy.PRIVACY_TEMPLATES.clinic.ar);
+  assert.equal(t.calls().model, 0);
+  assert.equal((await processLineEvent(ev({ body: 'ומה התשובות של הבדיקה?' }), t.deps())).reason, 'needs_staff');
+  assert.equal((await t.q('select count(*)::int n from wa_calendar_tasks'))[0].n, 0);
+  assert.ok(t.sent.every((m) => !/\d{9}/.test(m.body.replace(/054-349-6656|04-871-7911/g, ''))));
+});
+
+test('clinic: model reply leaking a number is never sent; staff template + flag', async () => {
+  const t = await setup('clinic');
+  t.setModel(clinic.validateClinicModel({ reply: 'אפשר לפנות לאמא של יוסי 0521234567', needs_staff: false, reason: '' }));
+  const r = await processLineEvent(ev({ body: 'שלום, שאלה כללית' }), t.deps());
+  assert.equal(r.reply.replace(ig.BOT_MARKER, ''), clinic.CLINIC_TEMPLATES.staff.he);
+  assert.doesNotMatch(r.reply, /0521234567/);
+  assert.match((await chat(t)).staff_reason, /privacy_blocked/);
+});
+
+test('clinic prompt: site knowledge + only approved FAQ; privacy and existing rules kept', async () => {
+  const rows = [
+    { slug: 'a', line: 'clinic', kind: 'faq', approved: true, topic: 't', question_he: 'שאלה מאושרת', answer_he: 'תשובה מאושרת 0521234567', answer_ar: 'جواب معتمد' },
+    { slug: 'b', line: 'clinic', kind: 'faq', approved: false, topic: 't', question_he: 'שאלה לא מאושרת', answer_he: 'תשובה לא מאושרת', answer_ar: null },
+    { slug: 'c', line: 'personal', kind: 'faq', approved: true, topic: 't', question_he: 'שאלה של הקו האישי', answer_he: 'x', answer_ar: null },
+    { slug: 'd', line: 'both', kind: 'faq', approved: true, topic: 't', question_he: 'שאלה משותפת', answer_he: 'y', answer_ar: null },
+  ];
+  const faq = faqMod.approvedFaq(rows, 'clinic');
+  assert.deepEqual(faq.map((f) => f.slug), ['a', 'd']);
+  assert.equal(faq[0].answer_he, 'תשובה מאושרת [מספר]');
+  const p = clinic.clinicSystemPrompt('he', false, faq);
+  assert.match(p, /שאלה מאושרת/); assert.match(p, /שאלה משותפת/);
+  assert.doesNotMatch(p, /לא מאושרת|הקו האישי|0521234567/);
+  assert.match(p, /לעולם אין לנקוב במחירים או בכללי קופות חולים/);
+  assert.match(p, /פרטיות: לעולם אין למסור מידע על אדם מסוים/);
+  assert.match(p, /בשם המרפאה של ד"ר בסים נמוז/);
+  assert.match(p, /תופיק זיאד 21/); assert.match(p, /magickidsinstitute\.com\/he\/booking\.html/);
+  assert.doesNotMatch(clinic.clinicSystemPrompt('he', false), /תשובות שאושרו/);
+  assert.match(clinic.clinicSystemPrompt('ar', false, faq), /جواب معتمد/);
+  // Wired through processing: the model receives the approved FAQ in its system message.
+  const t = await setup('clinic');
+  let seen = '';
+  await processLineEvent(ev({ body: 'שלום, שאלה כללית' }), t.deps({ faq: async () => faq, clinicModel: async (m) => { seen = m[0].content; return { reply: 'בשמחה', needs_staff: false, reason: '' }; } }));
+  assert.match(seen, /שאלה מאושרת/);
+  // FAQ loader failure never blocks the reply.
+  const r = await processLineEvent(ev({ from: '972501000010@c.us', body: 'שלום, שאלה כללית' }), t.deps({ faq: async () => { throw new Error('db'); } }));
+  assert.equal(r.action, 'sent');
+});
+
+test('personal: patient asking for results gets the privacy note + flag; friends stay silent; insistence still stops', async () => {
+  const t = await setup('personal', { patients: ['972501234567'] });
+  const r = await processLineEvent(ev({ line: 'personal', body: 'הגיעו התוצאות של בדיקת הדם?' }), t.deps());
+  assert.equal(r.reply.replace(ig.BOT_MARKER, ''), privacy.PRIVACY_TEMPLATES.personal.he);
+  assert.equal((await chat(t)).staff_reason, 'private_data_request: results');
+  const f = await processLineEvent(ev({ line: 'personal', from: '972507777777@c.us', body: 'מה התוצאות של המשחק אתמול?' }), t.deps());
+  assert.equal(f.reason, 'personal_silent');
+  const s = await processLineEvent(ev({ line: 'personal', from: '972501234567@c.us', body: 'אני רוצה לדבר עם הרופא' }), t.deps());
+  assert.equal(s.reason, 'owner_requested');
+  assert.ok(t.sent.every((m) => m.toPhone === '+972501234567'));
+});
+
+test('personal: patient asking hours/booking gets the redirect plus public info', async () => {
+  const t = await setup('personal', { patients: ['972501234567', '972501234568'] });
+  const h = await processLineEvent(ev({ line: 'personal', body: 'מתי המרפאה פתוחה?' }), t.deps());
+  assert.match(h.reply, /054-349-6656/); assert.match(h.reply, /שני: 10:00–15:30/); assert.match(h.reply, /תופיק זיאד 21/);
+  const b = await processLineEvent(ev({ line: 'personal', from: '972501234568@c.us', body: 'بدي احجز دور بالعيادة' }), t.deps());
+  assert.match(b.reply, /054-349-6656/); assert.match(b.reply, /book\/pediatrics/);
+});
+
+test('knowledge migration: additive, candidates unapproved and anonymised, no personal numbers accepted', async () => {
+  const pg = new PGlite();
+  await pg.exec('create role anon; create role authenticated; create role service_role;');
+  await pg.exec(fs.readFileSync(path.join(root, 'supabase/migrations/20261208170000_line_wa_bots.sql'), 'utf8'));
+  const sql = fs.readFileSync(path.join(root, KNOWLEDGE_MIGRATION), 'utf8');
+  assert.doesNotMatch(sql, /\b(drop table|delete from|truncate|alter table public\.line_wa_(chats|messages))\b/i);
+  await pg.exec(sql);
+  await pg.exec(sql); // idempotent
+  const rows = (await pg.query('select * from line_wa_knowledge')).rows;
+  assert.ok(rows.length >= 15);
+  assert.ok(rows.every((r) => r.approved === false && r.approved_at === null && r.kind === 'faq'));
+  for (const r of rows) {
+    const text = `${r.question_he} ${r.answer_he} ${r.answer_ar ?? ''} ${r.notes ?? ''}`;
+    assert.doesNotMatch(text, /\d{7,}|@(?!magickidsinstitute)|050-?995-?5137|\b20\d\d-\d\d-\d\d\b/, r.slug);
+    assert.ok(faqMod.approvedFaq([r], 'clinic').length === 0);
+  }
+  await assert.rejects(pg.exec("insert into line_wa_knowledge(slug,line,question_he,answer_he,source) values ('x','clinic','q','התקשרו 0521234567','t')"), /check constraint/);
+  await pg.exec("update line_wa_knowledge set approved=true where slug='booking-link'");
+  const [ok] = (await pg.query("select approved, approved_at from line_wa_knowledge where slug='booking-link'")).rows;
+  assert.equal(ok.approved, true); assert.ok(ok.approved_at);
+  const approved = (await pg.query('select * from line_wa_knowledge')).rows;
+  assert.deepEqual(faqMod.approvedFaq(approved, 'clinic').map((f) => f.slug), ['booking-link']);
+});

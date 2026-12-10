@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Line } from './guards';
 import type { LineChat, LineStore } from './process';
+import { type FaqEntry, type KnowledgeRow, MAX_FAQ_IN_PROMPT, approvedFaq } from './knowledge/faq';
 
 const CHAT = 'line_wa_chats', MSG = 'line_wa_messages';
 
@@ -111,4 +112,17 @@ export function lineStore(db: SupabaseClient, line: Line): LineStore {
       if (r.error) throw new Error('calendar_task_failed');
     },
   };
+}
+
+/** Owner-approved FAQ answers for this line (approved=true only), cached briefly per instance. */
+const faqCache = new Map<Line, { at: number; rows: FaqEntry[] }>();
+export async function loadApprovedFaq(db: SupabaseClient, line: Line, ttlMs = 5 * 60_000): Promise<FaqEntry[]> {
+  const hit = faqCache.get(line);
+  if (hit && Date.now() - hit.at < ttlMs) return hit.rows;
+  const r = await db.from('line_wa_knowledge').select('slug,topic,question_he,answer_he,answer_ar,line,kind,approved')
+    .eq('approved', true).eq('kind', 'faq').in('line', [line, 'both']).order('evidence_count', { ascending: false }).limit(MAX_FAQ_IN_PROMPT);
+  if (r.error) return hit?.rows ?? [];
+  const rows = approvedFaq((r.data ?? []) as KnowledgeRow[], line);
+  faqCache.set(line, { at: Date.now(), rows });
+  return rows;
 }
