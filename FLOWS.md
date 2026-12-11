@@ -831,3 +831,27 @@ evaluation; the manager can edit the case page.
   three languages, the appointment states, one send per outcome, flag off),
   test:moxo-update, test:moxo-referral-upload, test:treatment-payment.
 - Not checked: a real payment, a real WhatsApp send, the live /moxo page.
+
+# MOXO: days without tests are not offered (2026-12-11)
+
+## Existing flows that must keep working
+- Everything under "UPAY: WhatsApp answer to the payer" above.
+- /moxo and /admin/moxo: Tuesdays and Thursdays 09:00-13:00 for every other
+  day; approval, calendar sync and the confirmation message unchanged.
+- ADHD assessment appointments are not touched.
+
+## Requested change (owner, 2026-12-11)
+- No MOXO times on 24-25.12.2026 and 30-31.12.2026; families may choose any
+  other day and hour.
+- One list in `lib/moxo/closed-dates.ts`. The days are left out of the day
+  list on /moxo and in the staff approval form, the request API refuses them,
+  and the payer message does not quote a requested time on such a day: it
+  says no tests are held then and links to the form to choose another.
+- No database change. Requests already saved for these days are not changed.
+
+## Checked (2026-12-11)
+- tsc; test:upay (closed days: list, form days, server refusal, message),
+  test:moxo-update, test:moxo-referral-upload.
+- test-parent-booking fails on main as well (a date-dependent count at line
+  72), unrelated to this change.
+- Not checked: the live pages, a real send.
