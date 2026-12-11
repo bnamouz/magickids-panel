@@ -797,3 +797,37 @@ evaluation; the manager can edit the case page.
   ₪27.10 and the full prices), test:sarah-moxo, test:moxo-update,
   test:moxo-referral-upload, test:institute-wa, test:booking.
 - Not checked: the live pages, a live call with Sarah, a live bot answer.
+
+# UPAY: WhatsApp answer to the payer, with the MOXO time link (2026-12-11)
+
+## Existing flows that must keep working
+- /pay and staff payment links: checkout, IPN and browser return, settlement,
+  review states, the admin ledger, redaction after 30 days.
+- Treatment payment step (its own confirmation), prescription renewal by card,
+  ADHD booking payment, shop orders: unchanged, no new message.
+- /moxo without `paid=1`: the Maccabi Sheli question, the stages question,
+  the mandatory referral, the move to /pay after a paid request.
+- /admin/moxo: matching a payment to a request by the mobile number.
+
+## Requested change (owner, 2026-12-11)
+- When a payment arrives through UPAY the system identifies the payer and
+  sends a WhatsApp message according to the payment's status, and a link to
+  choose the service's time when the time that was asked for has passed.
+  Trigger: a parent paid ₪472 for the first MOXO stage on /pay and received
+  nothing until staff wrote by hand four hours later; the first time he had
+  asked for had passed while he was abroad.
+- New `lib/payments/payer-receipt.ts`, called after settlement (IPN, return,
+  reconcile) and from the reconcile run for declined charges and retries.
+  Flag `UPAY_PAYER_WHATSAPP_ENABLED` (off). Outbox key
+  `pay-receipt:<payment>:<paid|declined|review>` in clinic_notifications.
+- /moxo accepts `paid=1&stages=first|both`: the family only chooses a day and
+  hour; no health-fund question, no move to /pay, a note that the payment was
+  already received. The request is saved as a paid request with the stages.
+  The day and hour are mandatory there (optional in the ordinary form).
+- No database change. No change to the public site.
+
+## Checked (2026-12-11)
+- tsc; test:upay (with test-payer-receipt: outcomes and time windows, the
+  three languages, the appointment states, one send per outcome, flag off),
+  test:moxo-update, test:moxo-referral-upload, test:treatment-payment.
+- Not checked: a real payment, a real WhatsApp send, the live /moxo page.

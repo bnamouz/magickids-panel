@@ -197,6 +197,8 @@ export async function settleStage3(payment: UpayPaymentRow | null) {
   // parent's page and the diary reconcile again). Links of other flows are ignored there.
   if (payment.purpose === 'payment_link' && payment.target_id) {
     await import('@/lib/therapists/payment-step').then(m => m.onPaymentLinkSettled(payment.target_id)).catch(() => null);
+    // WhatsApp answer to the payer (off unless UPAY_PAYER_WHATSAPP_ENABLED=1; one send per payment and outcome).
+    await import('./payer-receipt').then(m => m.notifyPayer(payment)).catch(() => null);
   }
 }
 export async function auditPaidStage3(payment: UpayPaymentRow, fetchImpl?: typeof fetch) {
@@ -261,6 +263,7 @@ async function reconcileStage3Batch(outcome: { checked: number; errors: number }
   const at = now.toISOString(), back = (ms: number) => new Date(now.getTime() - ms).toISOString();
   const started = Date.now();
   const safeToRedact: string[] = [];
+  const receipts = (await import('./payer-receipt')).payerReceiptEnabled();
   const [closed, open, paid] = await Promise.all([
     db().from(PAY).select('*').in('purpose', PURPOSES).in('status', ['paid', 'mismatch'])
       .is('target_settled_at', null).order('settle_checked_at', { nullsFirst: true }).limit(10),
@@ -301,11 +304,22 @@ async function reconcileStage3Batch(outcome: { checked: number; errors: number }
         const checked = await verifyPayment(p, { force: true, now, fetchImpl });
         if (checked.outcome === 'lookup_error') throw Error('lookup_failed');
         await settleStage3(checked.row);
+        // A charge UPAY still reports as failed: the payer is told once, after 30 quiet minutes (see payer-receipt).
+        if (receipts && checked.row.status === 'failed') await import('./payer-receipt').then(m => m.notifyPayer(checked.row, { now })).catch(() => null);
         const lookup = checked.row.raw_lookup as { decision?: { reason?: string } } | null;
         if (checked.outcome === 'failed' || (checked.outcome === 'pending' && lookup?.decision?.reason === 'no_transaction')) safeToRedact.push(p.id);
       }
     } catch { outcome.errors++; }
   })]);
+  // Payer messages whose send was refused or never started (callback lost, provider down) are tried again here;
+  // the outbox key makes every other call a no-op.
+  if (receipts) {
+    const recent = await db().from(PAY).select('id,purpose,target_id').eq('purpose', 'payment_link').in('status', ['paid', 'mismatch'])
+      .gt('created_at', back(DAY)).order('created_at', { ascending: false }).limit(10);
+    if (recent.error) outcome.errors++;
+    const { notifyPayer } = await import('./payer-receipt');
+    for (const p of recent.data ?? []) { if (Date.now() - started > 8000) break; await notifyPayer(p, { now }); }
+  }
   const redacted = await db().rpc('stage3_redact_links', { p_checked: safeToRedact, p_verified_after: at });
   if (redacted.error) outcome.errors++;
 }
