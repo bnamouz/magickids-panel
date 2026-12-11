@@ -528,5 +528,62 @@
     "lite_payload": false,
     "audio_as_url": false,
     "send_audio": false
+  },
+  "guardrails": {
+    "version": "1",
+    "focus": {
+      "is_enabled": false
+    },
+    "prompt_injection": {
+      "is_enabled": false
+    },
+    "synthetic_voice": {
+      "is_enabled": false
+    },
+    "human_voice": {
+      "is_enabled": false
+    },
+    "content": {
+      "execution_mode": "streaming",
+      "config": {
+        "sexual": {
+          "is_enabled": false,
+          "threshold": "medium"
+        },
+        "violence": {
+          "is_enabled": false,
+          "threshold": "medium"
+        },
+        "harassment": {
+          "is_enabled": false,
+          "threshold": "medium"
+        },
+        "self_harm": {
+          "is_enabled": false,
+          "threshold": "medium"
+        },
+        "profanity": {
+          "is_enabled": false,
+          "threshold": "medium"
+        },
+        "religion_or_politics": {
+          "is_enabled": false,
+          "threshold": "medium"
+        },
+        "medical_and_legal_information": {
+          "is_enabled": false,
+          "threshold": "medium"
+        }
+      },
+      "trigger_action": {
+        "type": "end_call"
+      }
+    },
+    "moderation": null,
+    "custom": {
+      "config": {
+        "configs": []
+      }
+    }
   }
 }
