@@ -75,3 +75,13 @@ test('blocklist rows respect expires_at', () => {
   assert.equal(rowBlocks({ phone_e164: '+972521234567', expires_at: '2026-12-12T00:00:00Z' }, now), true);
   assert.equal(rowBlocks({ phone_e164: '+972521234567', expires_at: '2026-12-01T00:00:00Z' }, now), false);
 });
+
+test('urgency becomes urgent after escalate or an urgent task (self-harm / emergency calls)', async () => {
+  const { classifyUrgency } = compile('lib/nour/call-outcome.ts');
+  const ok = { is_error: false, result_value: '{"success":true}' };
+  assert.equal(classifyUrgency('normal', [{ tool_name: 'create_task', params: '{"title":"x","notes":"ERAN 1201 / MDA 101 given","urgent":true}', result: ok }]), 'urgent');
+  assert.equal(classifyUrgency('low', [{ tool_name: 'escalate', params: '{}', result: ok }]), 'urgent');
+  assert.equal(classifyUrgency('high', [{ tool_name: 'create_task', params: '{"urgent":false}', result: ok }]), 'high');
+  assert.equal(classifyUrgency(undefined, [{ tool_name: 'create_task', params: '{"urgent":true}', result: { is_error: true } }]), 'normal');
+  assert.equal(classifyUrgency('bogus', []), 'normal');
+});

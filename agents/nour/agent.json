@@ -568,7 +568,7 @@
           "threshold": "medium"
         },
         "self_harm": {
-          "is_enabled": true,
+          "is_enabled": false,
           "threshold": "medium"
         },
         "profanity": {

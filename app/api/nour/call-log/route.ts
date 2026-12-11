@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { normalisePhone } from '@/lib/nour-auth';
-import { classifyOutcome } from '@/lib/nour/call-outcome';
+import { classifyOutcome, classifyUrgency } from '@/lib/nour/call-outcome';
 
 /**
  * POST /api/nour/call-log
@@ -141,6 +141,7 @@ export async function POST(req: NextRequest) {
     terminationReason,
     toolCalls,
   });
+  const callUrgency = classifyUrgency(urgency, toolCalls);
 
   // Determine caller type
   const supabase = getSupabaseAdmin();
@@ -173,7 +174,7 @@ export async function POST(req: NextRequest) {
       caller_name: callerName || vipRow?.name || contactRow?.display_name,
       caller_type: callerType,
       purpose,
-      urgency: (urgency && ['low', 'normal', 'high', 'urgent'].includes(urgency)) ? urgency : 'normal',
+      urgency: callUrgency,
       outcome: classified.outcome,
       meeting_datetime: meetingDT,
       meeting_topic: meetingTopic,
@@ -212,7 +213,7 @@ export async function POST(req: NextRequest) {
           caller_name: callerName || 'לא ידוע',
           caller_phone: callerPhone,
           summary: analysis.transcript_summary || purpose || 'שיחה ללא סיכום',
-          urgency: (urgency && ['low', 'normal', 'high', 'urgent'].includes(urgency)) ? urgency : 'normal',
+          urgency: callUrgency,
           meeting_scheduled: meetingDT && meetingTopic ? { title: meetingTopic, datetime_iso: meetingDT } : undefined,
           callback_requested: !!callbackRequested,
         }),

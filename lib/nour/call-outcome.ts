@@ -106,3 +106,25 @@ export function classifyOutcome(input: OutcomeInput): { outcome: NourOutcome; gu
   if (dc && dc !== 'dropped') return { outcome: dc, guardrail: null };
   return { outcome: fromTools ?? 'info_only', guardrail: null };
 }
+
+const URGENCIES = ['low', 'normal', 'high', 'urgent'] as const;
+export type NourUrgency = (typeof URGENCIES)[number];
+
+function parseParams(p: unknown): any {
+  if (typeof p === 'string') { try { return JSON.parse(p); } catch { return null; } }
+  return p && typeof p === 'object' ? p : null;
+}
+
+/**
+ * Call urgency: the analysis value, raised to 'urgent' when Nour escalated or
+ * created an urgent task (e.g. emergencies, self-harm / distress calls).
+ */
+export function classifyUrgency(dcUrgency: unknown, toolCalls: ToolCall[] = []): NourUrgency {
+  const base: NourUrgency = typeof dcUrgency === 'string' && (URGENCIES as readonly string[]).includes(dcUrgency)
+    ? (dcUrgency as NourUrgency)
+    : 'normal';
+  const urgentTool = toolCalls.some((t) =>
+    (t.tool_name === 'escalate' && toolSucceeded(t.result)) ||
+    (t.tool_name === 'create_task' && parseParams(t.params)?.urgent === true && toolSucceeded(t.result)));
+  return urgentTool ? 'urgent' : base;
+}
