@@ -885,7 +885,7 @@ test('reconcile endpoint auth: own secret or Vercel CRON_SECRET, timing-safe, no
   assert.equal(card.reconcileAuth(h({authorization:`Bearer ${S}`}),{CRON_SECRET:S}),true);
   assert.equal(card.reconcileAuth(h({authorization:`Bearer ${S}`}),{}),false);
   assert.equal(card.reconcileAuth(h({'x-campaign-secret':S}),{CLINIC_CAMPAIGN_SECRET:S}),false);
-  const route=fs.readFileSync('app/api/cron/upay-reconcile/route.ts','utf8'); assert.match(route,/if \(!reconcileAuth\(req\)\)/); assert.doesNotMatch(route,/searchParams/);
+  const route=fs.readFileSync('app/api/cron/upay-reconcile/route.ts','utf8'); assert.match(route,/if \(!reconcileAuth\(req\) && !\(await consumeSchedulerTicket\(req, 'upay-reconcile'\)\)\) return NextResponse\.json\(\{ error: 'forbidden' \}, \{ status: 403 \}\);/); assert.doesNotMatch(route,/searchParams/);
 });
 
 test('card routes: create schema is strict and same-origin; status returns coarse fields only; return goes to the parent page', () => {

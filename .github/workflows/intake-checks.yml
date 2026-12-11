@@ -26,4 +26,5 @@ jobs:
       - run: npm run test:doctor-request-senders
       - run: npm run test:sarah-moxo
       - run: npm run test:moxo-update
+      - run: npm run test:scheduler
       - run: node --test scripts/test-appointment-confirmations.mjs scripts/test-confirmation-text.mjs scripts/test-clinical-notes.mjs scripts/test-owner-mail.mjs
