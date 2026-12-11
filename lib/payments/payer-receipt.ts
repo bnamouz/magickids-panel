@@ -16,10 +16,11 @@
  */
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { notifyOnce } from '@/lib/moxo/notification';
+import { moxoClosedAt, moxoClosedDate } from '@/lib/moxo/closed-dates';
 
 export type ReceiptKind = 'paid' | 'declined' | 'review';
 export type ReceiptLang = 'he' | 'ar' | 'en';
-export type MoxoSlot = { state: 'approved' | 'requested'; at: string | null; date: string | null } | { state: 'none' };
+export type MoxoSlot = { state: 'approved' | 'requested'; at: string | null; date: string | null } | { state: 'none' | 'closed' };
 type LinkRow = {
   id: string; category: string; prescription_id: string | null; name: string | null; child_name: string | null; phone: string | null;
   language: ReceiptLang; amount_agorot: number; upay_payment_id: string | null; paid_at: string | null; review_reason: string | null;
@@ -59,7 +60,10 @@ export function moxoSlot(rows: { status: string; scheduled_at: string | null; pr
   if (approved) return { state: 'approved', at: approved.scheduled_at, date: null };
   const asked = rows.filter(r => r.status === 'pending' && (ms(r.preferred_start) > t || (!r.preferred_start && !!r.preferred_date && r.preferred_date > today)))
     .sort((a, b) => ms(b.created_at) - ms(a.created_at))[0];
-  return asked ? { state: 'requested', at: asked.preferred_start, date: asked.preferred_start ? null : asked.preferred_date } : { state: 'none' };
+  if (!asked) return { state: 'none' };
+  // The institute holds no tests on that day: the day is not quoted back, the payer is asked to choose another.
+  if (asked.preferred_start ? moxoClosedAt(asked.preferred_start) : moxoClosedDate(asked.preferred_date)) return { state: 'closed' };
+  return { state: 'requested', at: asked.preferred_start, date: asked.preferred_start ? null : asked.preferred_date };
 }
 
 const LOCALE: Record<ReceiptLang, string> = { he: 'he-IL', ar: 'ar-u-nu-latn', en: 'en-GB' };
@@ -98,6 +102,7 @@ const T = {
     approved: (w: string) => `מועד המבדק שנקבע: ${w}. לשינוי המועד אפשר להשיב להודעה זו.`,
     requested: (w: string) => `המועד שביקשתם: ${w}. המועד עדיין ממתין לאישור המכון, והודעת אישור תישלח בנפרד.\nאם המועד כבר אינו מתאים, אפשר לבחור מועד אחר כאן:`,
     none: 'עדיין לא נבחר מועד למבדק. לבחירת יום ושעה מועדפים:',
+    closed: 'במועד שביקשתם לא מתקיימים מבדקים במכון. אפשר לבחור כל יום ושעה אחרים כאן:',
     afterLink: 'אין צורך לשלם שוב. המועד ייקבע רק לאחר אישור המכון בהודעה נפרדת.',
     declinedNext: 'אין צורך לנסות שוב לבד. אפשר להשיב להודעה זו ונמשיך משם.',
     reviewNext: 'אין לשלם שוב. לבירור אפשר להשיב להודעה זו.',
@@ -112,6 +117,7 @@ const T = {
     approved: (w: string) => `موعد الفحص المحدَّد: ${w}. لتغيير الموعد يمكن الردّ على هذه الرسالة.`,
     requested: (w: string) => `الموعد الذي طلبتموه: ${w}. الموعد ما زال بانتظار تأكيد المعهد، وسنرسل رسالة تأكيد منفصلة.\nإذا لم يعد الموعد مناسبًا، يمكن اختيار موعد آخر هنا:`,
     none: 'لم يُختَر موعد للفحص بعد. لاختيار اليوم والساعة المفضّلين:',
+    closed: 'لا تُجرى فحوصات في المعهد في الموعد الذي طلبتموه. يمكن اختيار أي يوم وساعة آخرين هنا:',
     afterLink: 'لا حاجة للدفع مرة أخرى. يُحدَّد الموعد فقط بعد تأكيد المعهد في رسالة منفصلة.',
     declinedNext: 'لا حاجة للمحاولة مجددًا بأنفسكم. يمكن الردّ على هذه الرسالة ونكمل من هناك.',
     reviewNext: 'لا تدفعوا مرة أخرى. للاستفسار يمكن الردّ على هذه الرسالة.',
@@ -126,6 +132,7 @@ const T = {
     approved: (w: string) => `The test is scheduled for ${w}. To change it, reply to this message.`,
     requested: (w: string) => `The time you asked for: ${w}. It is still waiting for the institute's approval, and a separate confirmation will follow.\nIf that time no longer suits you, you can choose another one here:`,
     none: 'No time has been chosen for the test yet. To choose a preferred day and time:',
+    closed: 'No tests are held at the institute on the day you asked for. You can choose any other day and time here:',
     afterLink: "There is no need to pay again. The time is set only after the institute's approval in a separate message.",
     declinedNext: 'There is no need to try again by yourself. Reply to this message and we will continue from there.',
     reviewNext: 'Please do not pay again. For questions, reply to this message.',
@@ -151,7 +158,7 @@ export function payerReceiptText(kind: ReceiptKind, i: { language: ReceiptLang; 
     const link = moxoSlotLink(lang, i.category), s = i.slot;
     parts.push(s.state === 'approved' ? t.approved(slotText(s, lang))
       : s.state === 'requested' ? `${t.requested(slotText(s, lang))}\n${link}\n${t.afterLink}`
-      : `${t.none}\n${link}\n${t.afterLink}`);
+      : `${s.state === 'closed' ? t.closed : t.none}\n${link}\n${t.afterLink}`);
   }
   parts.push(t.contact);
   return parts.join('\n\n');
