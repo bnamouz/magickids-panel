@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { normalisePhone } from '@/lib/nour-auth';
+import { classifyOutcome, classifyUrgency } from '@/lib/nour/call-outcome';
 
 /**
  * POST /api/nour/call-log
@@ -109,21 +110,38 @@ export async function POST(req: NextRequest) {
     ? `https://elevenlabs.io/app/conversational-ai/history/${conversationId}`
     : undefined;
 
-  // Extract tool calls
+  // Extract tool calls; results arrive in later turns' tool_results, keyed by request_id.
   const toolCalls: any[] = [];
   if (Array.isArray(transcript)) {
+    const results = new Map<string, any>();
+    for (const turn of transcript) {
+      for (const tr of Array.isArray(turn?.tool_results) ? turn.tool_results : []) {
+        if (tr?.request_id) results.set(tr.request_id, tr);
+      }
+    }
     for (const turn of transcript) {
       if (turn?.tool_calls && Array.isArray(turn.tool_calls)) {
         for (const tc of turn.tool_calls) {
+          const res = tc.request_id ? results.get(tc.request_id) : undefined;
           toolCalls.push({
             tool_name: tc.tool_name || tc.name,
             params: tc.params || tc.params_as_json,
-            result: tc.result || tc.result_value,
+            result: tc.result ?? tc.result_value ?? (res ? { is_error: !!res.is_error, result_value: res.result_value } : undefined),
           });
         }
       }
     }
   }
+
+  const terminationReason: string | undefined = meta.termination_reason || conv.termination_reason;
+  const classified = classifyOutcome({
+    dcOutcome: outcome,
+    durationSec,
+    transcript,
+    terminationReason,
+    toolCalls,
+  });
+  const callUrgency = classifyUrgency(urgency, toolCalls);
 
   // Determine caller type
   const supabase = getSupabaseAdmin();
@@ -142,7 +160,7 @@ export async function POST(req: NextRequest) {
     ? 'vip_rejected'
     : contactRow
       ? 'known_contact'
-      : durationSec && durationSec < 5
+      : durationSec && durationSec < 5 && classified.outcome === 'dropped'
         ? 'spam'
         : 'unknown';
 
@@ -156,13 +174,8 @@ export async function POST(req: NextRequest) {
       caller_name: callerName || vipRow?.name || contactRow?.display_name,
       caller_type: callerType,
       purpose,
-      urgency: (urgency && ['low', 'normal', 'high', 'urgent'].includes(urgency)) ? urgency : 'normal',
-      outcome:
-        (outcome && ['info_only', 'meeting_booked', 'callback_requested', 'task_created', 'escalated', 'dropped'].includes(outcome))
-          ? outcome
-          : durationSec && durationSec < 10
-            ? 'dropped'
-            : 'info_only',
+      urgency: callUrgency,
+      outcome: classified.outcome,
       meeting_datetime: meetingDT,
       meeting_topic: meetingTopic,
       callback_requested: !!callbackRequested,
@@ -173,6 +186,9 @@ export async function POST(req: NextRequest) {
         transcript,
         title: analysis.call_summary_title,
         summary: analysis.transcript_summary,
+        analysis_outcome: outcome ?? null,
+        termination_reason: terminationReason ?? null,
+        ended_by_guardrail: classified.guardrail,
       },
       agent_tool_calls: toolCalls.length > 0 ? toolCalls : undefined,
     })
@@ -197,7 +213,7 @@ export async function POST(req: NextRequest) {
           caller_name: callerName || 'לא ידוע',
           caller_phone: callerPhone,
           summary: analysis.transcript_summary || purpose || 'שיחה ללא סיכום',
-          urgency: (urgency && ['low', 'normal', 'high', 'urgent'].includes(urgency)) ? urgency : 'normal',
+          urgency: callUrgency,
           meeting_scheduled: meetingDT && meetingTopic ? { title: meetingTopic, datetime_iso: meetingDT } : undefined,
           callback_requested: !!callbackRequested,
         }),

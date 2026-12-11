@@ -6,7 +6,7 @@ import { PGlite } from '@electric-sql/pglite';
 const require=createRequire(import.meta.url);
 function compile(file,overrides={}){const m={exports:{}};new Function('require','module','exports',ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText)((n)=>overrides[n]??require(n),m,m.exports);return m.exports;}
 
-const MIG='supabase/migrations/20261211180000_scheduler_tickets.sql';
+const MIG='supabase/migrations/20261211200000_scheduler_tickets.sql';
 const sql=fs.readFileSync(MIG,'utf8');
 const pg=new PGlite();
 await pg.exec('create role anon; create role authenticated; create role service_role;');

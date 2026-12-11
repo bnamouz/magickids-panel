@@ -22,7 +22,7 @@ Existing ways in are unchanged: `x-reconcile-secret` (GitHub workflow, manual ru
 ## Rollout (each step needs the owner's explicit approval)
 
 1. Merge and deploy the application change (the endpoint accepts tickets; nothing is scheduled yet).
-2. Apply the migration `20261211180000_scheduler_tickets.sql` to production. It enables `pg_cron` and `pg_net`, creates the table and the function, and schedules nothing.
+2. Apply the migration `20261211200000_scheduler_tickets.sql` to production. It enables `pg_cron` and `pg_net`, creates the table and the function, and schedules nothing.
 3. One manual call, then check the answer:
 
    ```sql

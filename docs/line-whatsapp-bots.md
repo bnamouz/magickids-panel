@@ -27,6 +27,18 @@ Optional per line (prefix `CLINIC_WA_` / `PERSONAL_WA_`): `CHAT_CAP` (5 / 2), `C
   still answers patients who reply to them. Other sends without a reference (e.g. doctor-request replies by staff) count as human.
 - Fail closed: model failure → nothing sent + flag. Send timeout → `uncertain`, never resent.
 
+## Distress / self-harm (both lines)
+
+`lib/line-wa/distress.ts`, checked before every other route on both lines (before urgent, privacy and the model), Hebrew and
+Arabic incl. colloquial forms (להתאבד, אני רוצה למות, פגיעה עצמית, انتحر، بنتحر، بدي أموت، بدي أقتل حالي, …; Arabic letter
+variants folded). Figures of speech ("تلفوني على وشك الإنهيار عم بنتحر") are treated as distress on purpose (safe side), so the
+reply is a calm, gentle template: ERAN 1201 (24/7, anonymous) and MDA 101, "the message was passed on". Flag `distress`
+(needs_staff, shown first in the inbox with a high-priority badge), a `wa_calendar_tasks` row with reason `distress` and
+`priority = 'high'` (migration `20261211180000_line_wa_distress.sql`; in mode `on` also a Google Task for the owner), no model
+call. It re-flags a chat already flagged for something else. Personal line: applies to anyone, including friends, family and
+unknown senders (overrides the silence). In a paused/stopped chat (a human is on it) the bot does not reply, but the flag and the
+task are still recorded.
+
 ## Clinic bot
 
 Deterministic routing first (`lib/line-wa/clinic.ts`), model only for general questions:
@@ -42,6 +54,10 @@ except those published on the site, verbatim, from the knowledge base below.
 
 ## Personal bot
 
+- Doctors and professional colleagues (self-identification such as "אני ד״ר…", "انا الدكتور…", "معك د.…", "אני רופאה",
+  hospital/department staff writing from their workplace, "مكتوب من دكتور", or a signature line "ד״ר / د. / Dr. + name" at the end;
+  not patients addressing the doctor such as "שלום דוקטור" or "תודה ד״ר נמוז") → silence like friends, no flag, logged only
+  as skip reason `professional` (`isProfessional` in `lib/line-wa/personal.ts`). Distress still comes first.
 - Patient = phone in `clinic_patients` (phone1/phone2) or `parents`. Friends, family, unknown non-clinical senders and any
   doubt → silence, stored only, no flag, no model call, no transcription.
 - Clearly clinical text (or a known patient whose message a strict classifier calls clinic/institute) → one polite redirect to
@@ -70,6 +86,10 @@ The model answers in the name of Dr. Baseem Namouz's clinic, only from public in
   `update public.line_wa_knowledge set approved = true where slug = '<slug>';` (`approved_at` is set automatically).
   Approved FAQ answers are used only for the model's general route; deterministic routes (urgent, blood details, doctor
   requests…) are unchanged.
+- Own request status — `ownRequestStatus` in `lib/line-wa/privacy.ts`: a sender asking about their OWN request (visit
+  confirmation, letter, referral, prescription, form: "ביקשתי הפניה, מה קורה?", "طلبت אישור ביקור") gets "the staff is checking
+  your request and will get back to you" (he/ar), flag `doctor_request_status: <kind>`, no privacy note, no model call. Results,
+  diagnoses and anything about another person (or their details) are still blocked by the guard below.
 - Privacy guard — `lib/line-wa/privacy.ts`. Input: requests for results, diagnoses, someone's appointment/visit, or contact
   / ID details of any person → fixed polite template (he/ar), flag `private_data_request: <results|other_person|personal_details>`,
   no model call (checked right after urgent). Output: a model reply with a phone/ID-like number or e-mail that is not a public
@@ -78,7 +98,7 @@ The model answers in the name of Dr. Baseem Namouz's clinic, only from public in
 
 ## Owner tasks (`wa_calendar_tasks`)
 
-Flags `doctor_request`, `owner_requested`, `callback` insert one open row per chat and reason: line, chat, first name, last 4 digits,
-reason, summary (request type only, no message text). In mode `on`, `doctor_request` / `owner_requested` are also created
+Flags `doctor_request`, `owner_requested`, `callback`, `distress` insert one open row per chat and reason: line, chat, first name, last 4 digits,
+reason, summary (request type only, no message text). In mode `on`, `doctor_request` / `owner_requested` / `distress` are also created
 right away as a Google Task for the owner (`createNourTask`, same as `POST /api/nour/create-task`) and marked `synced_at`.
 Rows with `mode='on'` and `synced_at is null` are for an external calendar process; `mode='shadow'` rows are records only.

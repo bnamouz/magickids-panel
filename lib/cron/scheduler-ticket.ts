@@ -1,5 +1,5 @@
 // One-time tickets for the database scheduler (pg_cron + pg_net, see docs/scheduler.md and the migration
-// 20261211180000_scheduler_tickets.sql). The database creates a random ticket for every scheduled call and keeps only
+// 20261211200000_scheduler_tickets.sql). The database creates a random ticket for every scheduled call and keeps only
 // its SHA-256; the endpoint consumes the ticket here. There is no shared secret: a ticket is valid once, for one job,
 // for a few minutes, and only when it exists in this application's own database.
 import { createHash } from 'node:crypto';

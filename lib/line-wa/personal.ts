@@ -34,6 +34,34 @@ export function isInsistence(raw: string) {
   return INSIST.test(normalize(raw));
 }
 
+// ---- Doctors and professional colleagues: silence (like friends), never a redirect to the clinic ----
+// Self-identification or a signature, not a patient addressing the doctor ("שלום דוקטור", "كيفك يا دكتور").
+const TITLE = String.raw`(?:ד["״׳'\x60]?ר|דוקטור|דוקטורית|פרופ['׳]?|פרופסור|dr\.?|prof\.?|د\.|دكتور|الدكتور|دكتوره|دكتورة|الدكتوره|الدكتورة|بروفيسور|البروفيسور)`;
+// Words that follow a title when a patient addresses the owner ("תודה, ד״ר נמוז", "דוקטור יקר"): not a signature.
+const NOT_A_NAME = String.raw`(?:נמוז|בסים|باسم|نموز|basem|baseem|namouz|יקר|יקרה|היקר|היקרה|תודה|שלום|عزيزي|العزيز|الغالي|حبيبي|الله|يعطيك|يسلمو|شكرا)(?![\p{L}])`;
+const PRO_PATTERNS: RegExp[] = [
+  // "אני ד״ר כהן", "כאן ד״ר לוי", "מדברת ד״ר...", "انا الدكتور", "معك دكتور", "هون د. سامي"
+  new RegExp(String.raw`(?<![\p{L}])(?:אני|כאן|מדבר|מדברת|שמי|انا|أنا|معك|معكم|هون|هنا|اسمي)\s+${TITLE}`, 'iu'),
+  // "אני רופא/ה", "אני אחות", "انا طبيب", "انا ممرضة"
+  /(?<![\p{L}])(?:אני|انا|أنا)\s+(?:רופא|רופאה|רופאת|אחות|פסיכולוג|פסיכולוגית|עובדת\s+סוציאלית|קלינאית|פיזיותרפיסט|פיזיותרפיסטית|דיאטנית|רוקח|רוקחת|طبيب|طبيبه|طبيبة|ممرض|ممرضه|ممرضة|اخصائي|أخصائي|اخصائيه|أخصائية|اخصائية|صيدلي|صيدلانية|صيدلانيه)(?![\p{L}])/iu,
+  // written by / sent on behalf of a doctor: "مكتوب من دكتور ...", "נשלח מטעם ד״ר ..."
+  /(?:مكتوب|مبعوث|مرسل|مرسله|مرسلة)\s+من\s+(?:ال)?(?:دكتور|طبيب|د\.)/iu,
+  /(?<![\p{L}])(?:נכתב|נשלח|נשלחה)\s+(?:ע["״]?י|על\s+ידי|מטעם|מאת)\s+(?:ה)?(?:ד["״׳]?ר|רופא|רופאה|דוקטור)/iu,
+  // "your colleague"
+  /(?<![\p{L}])(?:עמית\s+שלך|עמיתה\s+שלך|קולגה\s+שלך|קולגה|زميلك|زميلتك)(?![\p{L}])/iu,
+  // hospital / department / other clinic staff writing from their workplace
+  /(?<![\p{L}])(?:מדבר|מדברת|כותב|כותבת|פונה|פונים|אני|אנחנו|כאן)\s+(?:מבית\s+החולים|מבית\s+חולים|ממחלקת|מהמחלקה|מטיפת\s+חלב|ממרפאת|מהמרפאה)/iu,
+  /(?<![\p{L}])(?:معك|معكم|هون|انا|أنا|بحكي|بحكيك|بكتبلك|بنحكي)\s+من\s+(?:ال)?(?:مستشفى|مستشفي|قسم|عياده|عيادة)/iu,
+];
+// A signature at the end, on its own line or after punctuation: "...\n- ד״ר יוסי לוי" / "د. سامي خوري".
+const SIGNATURE = new RegExp(String.raw`(?:^|[\n,.!؟?\-–—])\s*${TITLE}\s*(?!${NOT_A_NAME})\p{L}+(?:\s+(?!${NOT_A_NAME})\p{L}+)?\s*[.!]?\s*$`, 'iu');
+
+/** Whether a personal-line message comes from a doctor / professional colleague (gets silence). */
+export function isProfessional(raw: string) {
+  const t = String(raw ?? '').replace(/[\u200b\u2063\u200e\u200f]/g, '').trim();
+  return PRO_PATTERNS.some((re) => re.test(t)) || SIGNATURE.test(t);
+}
+
 export const PERSONAL_TEMPLATES = {
   clinic: {
     he: `שלום, תודה על ההודעה. לכל נושא שקשור למרפאת הילדים (תורים, מרשמים, אישורים ושאלות) אפשר לכתוב לוואטסאפ של המרפאה: ${LOCAL_NUMBERS.clinic}. שם יענו לכם בהקדם.`,
