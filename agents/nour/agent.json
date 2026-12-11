@@ -41,7 +41,8 @@
         "content_type": "application/json",
         "auth_resolved_params": [],
         "auth_connection": null,
-        "mtls_auth_connection": null
+        "mtls_auth_connection": null,
+        "mtls_on_token_request": false
       }
     },
     {
@@ -79,7 +80,8 @@
         "content_type": "application/json",
         "auth_resolved_params": [],
         "auth_connection": null,
-        "mtls_auth_connection": null
+        "mtls_auth_connection": null,
+        "mtls_on_token_request": false
       }
     },
     {
@@ -180,7 +182,8 @@
         "content_type": "application/json",
         "auth_resolved_params": [],
         "auth_connection": null,
-        "mtls_auth_connection": null
+        "mtls_auth_connection": null,
+        "mtls_on_token_request": false
       }
     },
     {
@@ -257,7 +260,8 @@
         "content_type": "application/json",
         "auth_resolved_params": [],
         "auth_connection": null,
-        "mtls_auth_connection": null
+        "mtls_auth_connection": null,
+        "mtls_on_token_request": false
       }
     },
     {
@@ -324,7 +328,8 @@
         "content_type": "application/json",
         "auth_resolved_params": [],
         "auth_connection": null,
-        "mtls_auth_connection": null
+        "mtls_auth_connection": null,
+        "mtls_on_token_request": false
       }
     },
     {
@@ -450,7 +455,8 @@
         "content_type": "application/json",
         "auth_resolved_params": [],
         "auth_connection": null,
-        "mtls_auth_connection": null
+        "mtls_auth_connection": null,
+        "mtls_on_token_request": false
       }
     },
     {
@@ -515,7 +521,8 @@
         "content_type": "application/json",
         "auth_resolved_params": [],
         "auth_connection": null,
-        "mtls_auth_connection": null
+        "mtls_auth_connection": null,
+        "mtls_on_token_request": false
       }
     }
   ],
@@ -525,7 +532,10 @@
       "transcript"
     ],
     "transcript_format": "json",
+    "include_envelope": true,
     "exclude_transcript": false,
+    "lite_payload": false,
+    "audio_as_url": false,
     "send_audio": false
   }
 }

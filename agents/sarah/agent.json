@@ -41,12 +41,13 @@
         "content_type": "application/json",
         "auth_resolved_params": [],
         "auth_connection": null,
-        "mtls_auth_connection": null
+        "mtls_auth_connection": null,
+        "mtls_on_token_request": false
       }
     },
     {
       "name": "get_maccabi_slots",
-      "description": "Retrieve available one-hour ADHD assessment appointments on Wednesdays,\nstarting at 16:00, 17:00, 18:00 or 19:00, Israel time.\nCall only after check_intake_status returns ready_to_schedule=true.\nUse the returned case_id and the same verified parent phone.\nIf eligibility or availability cannot be verified, refer to institute staff.",
+      "description": "Retrieve the next available one-hour ADHD assessment appointments on Wednesdays (16:00, 17:00, 18:00 or 19:00, Israel time). May be called for ANY caller to read out upcoming free dates — no case needed. When a verified case exists, pass case_id and phone: the response then returns booking_allowed (true only when parent and teacher questionnaires are complete) and booking_block (no_case | case_not_found | intake_incomplete | case_not_ready). Never book unless booking_allowed is true.",
       "api_schema": {
         "request_headers": {
           "Authorization": "Bearer ${VOICE_AGENT_TOKEN}"
@@ -59,7 +60,7 @@
           "properties": {
             "case_id": {
               "type": "string",
-              "description": "מזהה התיק שהוחזר מהכלי check_intake_status. אין להמציא מזהה.",
+              "description": "לא חובה. מזהה התיק שהוחזר מ-check_intake_status, רק אם קיים תיק מאומת. אין להמציא מזהה.",
               "enum": null,
               "is_system_provided": false,
               "dynamic_variable": "",
@@ -70,7 +71,7 @@
             },
             "phone": {
               "type": "string",
-              "description": "מספר הנייד שאומת מול ההורה ושימש בבדיקת מצב השאלונים, בפורמט בינלאומי.",
+              "description": "לא חובה. מספר הנייד שאומת מול ההורה, בפורמט בינלאומי, רק יחד עם case_id.",
               "enum": null,
               "is_system_provided": false,
               "dynamic_variable": "",
@@ -80,10 +81,7 @@
               "is_omitted": false
             }
           },
-          "required": [
-            "case_id",
-            "phone"
-          ]
+          "required": []
         },
         "request_body_schema": null,
         "response_body_schema": null,
@@ -91,7 +89,8 @@
         "content_type": "application/json",
         "auth_resolved_params": [],
         "auth_connection": null,
-        "mtls_auth_connection": null
+        "mtls_auth_connection": null,
+        "mtls_on_token_request": false
       }
     },
     {
@@ -216,7 +215,8 @@
         "content_type": "application/json",
         "auth_resolved_params": [],
         "auth_connection": null,
-        "mtls_auth_connection": null
+        "mtls_auth_connection": null,
+        "mtls_on_token_request": false
       }
     },
     {
@@ -314,7 +314,8 @@
         "content_type": "application/json",
         "auth_resolved_params": [],
         "auth_connection": null,
-        "mtls_auth_connection": null
+        "mtls_auth_connection": null,
+        "mtls_on_token_request": false
       }
     },
     {
@@ -415,7 +416,8 @@
         "content_type": "application/json",
         "auth_resolved_params": [],
         "auth_connection": null,
-        "mtls_auth_connection": null
+        "mtls_auth_connection": null,
+        "mtls_on_token_request": false
       }
     },
     {
@@ -510,7 +512,8 @@
         "content_type": "application/json",
         "auth_resolved_params": [],
         "auth_connection": null,
-        "mtls_auth_connection": null
+        "mtls_auth_connection": null,
+        "mtls_on_token_request": false
       }
     }
   ],
@@ -520,7 +523,10 @@
       "transcript"
     ],
     "transcript_format": "json",
+    "include_envelope": true,
     "exclude_transcript": false,
+    "lite_payload": false,
+    "audio_as_url": false,
     "send_audio": false
   }
 }
