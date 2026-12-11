@@ -20,10 +20,11 @@ import type { DayOverrides } from '@/lib/booking/schedule';
 import { type Line, lineIgnoreReason } from './guards';
 import { type CalendarReason, type CalendarTask, type RequestKind, buildCalendarTask } from './calendar';
 import { CLINIC_TEMPLATES, type ChatMessage, type ClinicModelReply, buildClinicMessages, bookingMessage, clinicFlagReason, hoursMessage, mentionsBooking, pickSlots, routeClinic, weeklyHours, withMarker } from './clinic';
-import { PRIVACY_TEMPLATES, privateDataRequest } from './privacy';
+import { PRIVACY_TEMPLATES, REQUEST_STATUS_TEMPLATES, ownRequestStatus, privateDataRequest } from './privacy';
+import { DISTRESS_TEMPLATES, isDistress } from './distress';
 import type { FaqEntry } from './knowledge/faq';
 import { ADDRESS } from '@/lib/addresses';
-import { PERSONAL_TEMPLATES, type PersonalClass, isInsistence, personalClassifierMessages, personalTopic } from './personal';
+import { PERSONAL_TEMPLATES, type PersonalClass, isInsistence, isProfessional, personalClassifierMessages, personalTopic } from './personal';
 import { botLinkUrl } from '@/lib/institute-wa/reply';
 
 import { SYSTEM_REF_PREFIX } from '@/lib/whatsapp-system-ref';
@@ -76,9 +77,9 @@ export type LineDeps = {
 };
 
 export type Outcome = { action: string; reason?: string; reply?: string };
-type Decision = { reply?: string; flag?: string | null; calendar?: { reason: CalendarReason; kind?: RequestKind }; stop?: boolean; skip?: string };
+type Decision = { reply?: string; flag?: string | null; calendar?: { reason: CalendarReason; kind?: RequestKind }; stop?: boolean; skip?: string; distress?: boolean };
 
-const OWNER_TASK_REASONS: CalendarReason[] = ['doctor_request', 'owner_requested'];
+const OWNER_TASK_REASONS: CalendarReason[] = ['doctor_request', 'owner_requested', 'distress'];
 const REDIRECT_MEMORY_MINUTES = 30 * 24 * 60;
 
 export async function processLineEvent(e: WaEvent, deps: LineDeps): Promise<Outcome> {
@@ -111,6 +112,14 @@ export async function processLineEvent(e: WaEvent, deps: LineDeps): Promise<Outc
   };
 
   const prev = claimed.previous;
+  // Distress while the bot is stopped or a human is chatting: no bot reply (a person is on it), but the
+  // owner always gets the high-priority flag and task, overriding any earlier flag.
+  const humanOwned = !!prev?.bot_stopped_at || (!!prev?.paused_until && new Date(prev.paused_until) > now());
+  if (humanOwned && isTextMessage(e) && isDistress(e.body)) {
+    await store.flag(e.chatPhone, 'distress');
+    await recordTask(e, { reason: 'distress' }, deps);
+    return skip(prev?.bot_stopped_at ? 'stopped' : 'paused', { staff_reason: 'distress', priority: 'high' });
+  }
   if (prev?.bot_stopped_at) {
     if (!prev.needs_staff) await store.flag(e.chatPhone, line === 'personal' ? 'owner_requested' : 'reply_while_stopped');
     return skip('stopped');
@@ -135,12 +144,13 @@ export async function processLineEvent(e: WaEvent, deps: LineDeps): Promise<Outc
     decision = await decidePersonal(e, text, lang, flagged, patient === true, deps);
   }
 
-  // owner_requested (stop) always reaches the owner, even in a chat that was already flagged for something else.
-  const fresh = !flagged || !!decision.stop;
+  // owner_requested (stop) and distress always reach the owner, even in a chat already flagged for something else.
+  const fresh = !flagged || !!decision.stop || !!decision.distress;
   if (decision.flag && fresh) await store.flag(e.chatPhone, decision.flag);
   if (decision.stop) await store.stop(e.chatPhone);
   if (decision.calendar && fresh) await recordTask(e, decision.calendar, deps);
   if (!decision.reply) return skip(decision.skip ?? 'no_reply', decision.flag ? { staff_reason: decision.flag } : {});
+  if (decision.distress) await store.updateMessage(claimed.id, { meta: { distress: true, priority: 'high' } });
 
   const body = withMarker(decision.reply);
   const mode = config.mode as 'shadow' | 'on';
@@ -182,6 +192,8 @@ async function decideClinic(e: WaEvent, text: string, lang: 'he' | 'ar', flagged
     if (flagged) return { skip: 'needs_staff' };
     return { reply: CLINIC_TEMPLATES.nonText[lang], flag: `non_text:${e.type}` };
   }
+  // Distress / self-harm: before every other route, even in a flagged chat. Template only, no model call.
+  if (isDistress(text)) return distressDecision('clinic', lang);
   const route = routeClinic(text);
   const flag = clinicFlagReason(route);
   // A flagged chat gets only urgent help and plain information; everything else waits for staff.
@@ -190,6 +202,7 @@ async function decideClinic(e: WaEvent, text: string, lang: 'he' | 'ar', flagged
   switch (route.kind) {
     case 'urgent': return { reply: CLINIC_TEMPLATES.urgent[lang], flag };
     case 'private': return { reply: PRIVACY_TEMPLATES.clinic[lang], flag: `${flag}: ${route.privateKind}` };
+    case 'request_status': return { reply: REQUEST_STATUS_TEMPLATES.clinic[lang], flag };
     case 'institute': return { reply: CLINIC_TEMPLATES.institute[lang], flag };
     case 'blood': return { reply: route.detail ? CLINIC_TEMPLATES.bloodQuestion[lang] : CLINIC_TEMPLATES.bloodHours[lang], flag };
     case 'doctor': return { reply: `${CLINIC_TEMPLATES.doctor[lang]}\n${botLinkUrl('pediatrics_booking', lang)}`, flag, calendar: { reason: 'doctor_request', kind: route.requestKind } };
@@ -220,6 +233,10 @@ async function decideClinic(e: WaEvent, text: string, lang: 'he' | 'ar', flagged
 async function decidePersonal(e: WaEvent, text: string, lang: 'he' | 'ar', flagged: boolean, patient: boolean, deps: LineDeps): Promise<Decision> {
   // Non-text from anyone (or an untranscribed voice note): store only.
   if (!text) return { skip: 'personal_non_text' };
+  // Distress / self-harm: first, for anyone (friends, family and unknown senders too), overriding the silence.
+  if (isDistress(text)) return distressDecision('personal', lang);
+  // Doctors and professional colleagues: silence like friends (never redirected to the clinic). Logged only.
+  if (isProfessional(text)) return { skip: 'professional' };
   let topic: 'clinic' | 'institute' | 'urgent' | null = personalTopic(text);
   const insist = isInsistence(text);
   const redirected = (patient || topic || insist) ? await deps.store.botRepliedSince(e.chatPhone, REDIRECT_MEMORY_MINUTES) : false;
@@ -237,10 +254,18 @@ async function decidePersonal(e: WaEvent, text: string, lang: 'he' | 'ar', flagg
   // Asked again after we already redirected them: hand the chat to the owner, no further bot replies.
   if (redirected) return ownerRequested;
   if (flagged) return { skip: 'needs_staff' };
+  // Their own request (visit confirmation, letter, referral…): the staff checks it, no privacy note.
+  const own = ownRequestStatus(text);
+  if (own) return { reply: REQUEST_STATUS_TEMPLATES.personal[lang], flag: `doctor_request_status: ${own}` };
   // A patient asking for results/diagnoses/appointments: nothing disclosed, polite privacy note, owner sees the flag.
   const privateKind = privateDataRequest(text);
   if (privateKind) return { reply: PRIVACY_TEMPLATES.personal[lang], flag: `private_data_request: ${privateKind}` };
   return { reply: personalRedirect(topic, text, lang) };
+}
+
+/** Calm resources template (ERAN 1201, MDA 101) + high-priority staff flag + owner task. No model call. */
+function distressDecision(line: Line, lang: 'he' | 'ar'): Decision {
+  return { reply: DISTRESS_TEMPLATES[line][lang], flag: 'distress', calendar: { reason: 'distress' }, distress: true };
 }
 
 /** The redirect, plus public clinic info (hours/address or the booking link) when that is what was asked. */

@@ -27,7 +27,9 @@ const MODE_LABEL = { off: 'כבוי — הודעות נרשמות בלבד', sha
 const REASON_LABEL: Record<string, string> = {
   auto_reply_cap: 'הגיע למכסת תשובות אוטומטיות בשיחה', global_cap: 'הגיע למכסת התשובות הכללית לשעה', ai_failed: 'הבוט לא הצליח לנסח תשובה',
   urgent: 'פנייה דחופה', complaint: 'תלונה', document_request: 'בקשת מסמך', send_failed: 'שליחה נכשלה', send_uncertain: 'תוצאת שליחה לא ודאית', reply_while_paused: 'ההורה ענה אחרי הודעה ידנית מהצוות',
+  distress: 'עדיפות גבוהה: הודעת מצוקה / פגיעה עצמית (נשלחו ער״ן 1201 ומד״א 101)', doctor_request_status: 'שאלה על סטטוס בקשה לרופא',
 };
+const isDistressChat = (c: { needs_staff?: boolean | null; staff_reason?: string | null }) => !!c.needs_staff && String(c.staff_reason ?? '').startsWith('distress');
 function reasonLabel(r: string | null) {
   if (!r) return '';
   const key = r.split(':')[0].trim();
@@ -62,6 +64,8 @@ export default async function Page({ searchParams }: { searchParams: { chat?: st
   // Personal line: never list plain personal chats (friends, family), only where the bot acted or staff are needed.
   if (line === 'personal') chatQuery = chatQuery.or('needs_staff.eq.true,auto_reply_count.gt.0,staff_reason.not.is.null');
   const chats = await chatQuery.order('needs_staff', { ascending: false }).order('last_inbound_at', { ascending: false, nullsFirst: false }).limit(200);
+  // Distress chats first (high priority), then the database order (needs staff, latest).
+  if (chats.data) chats.data.sort((a, b) => Number(isDistressChat(b)) - Number(isDistressChat(a)));
   const selected = /^[0-9]{6,20}$/.test(searchParams.chat ?? '') ? searchParams.chat! : null;
   const chat = selected ? chats.data?.find((c) => c.chat_phone === selected) ?? null : null;
   const messages = !chat ? null : institute
@@ -91,6 +95,7 @@ export default async function Page({ searchParams }: { searchParams: { chat?: st
           <span className="flex items-center justify-between gap-2"><strong className="truncate">{c.name || local(c.chat_phone)}</strong><small className="shrink-0 text-slate-500">{fmt(c.last_inbound_at)}</small></span>
           <span className="block truncate text-slate-600"><bdi>{clean(c.last_preview)}</bdi></span>
           <span className="mt-1 flex flex-wrap gap-1">
+            {isDistressChat(c) && <span className="rounded-full bg-red-700 px-2 py-0.5 text-xs font-semibold text-white">עדיפות גבוהה: מצוקה</span>}
             {c.needs_staff && <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-800">דורש צוות</span>}
             {isPaused(c) && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-900">{c.bot_stopped_at ? 'בוט הופסק' : 'בוט מושהה'}</span>}
           </span>

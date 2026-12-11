@@ -10,7 +10,7 @@ import { defaultClinicHours, localParts, type DayOverrides } from '@/lib/booking
 import { LOCAL_NUMBERS } from './guards';
 import { type RequestKind } from './calendar';
 import { normalize, words } from './text';
-import { privateDataRequest, replyLeak, type PrivateKind } from './privacy';
+import { ownRequestStatus, privateDataRequest, replyLeak, type PrivateKind } from './privacy';
 import { siteKnowledgeText } from './knowledge/site';
 import { type FaqEntry, faqText } from './knowledge/faq';
 
@@ -141,6 +141,7 @@ export function mentionsBooking(raw: string) {
 
 export type ClinicRoute =
   | { kind: 'urgent' }
+  | { kind: 'request_status'; requestKind: RequestKind }
   | { kind: 'private'; privateKind: PrivateKind }
   | { kind: 'institute' }
   | { kind: 'blood'; detail: boolean }
@@ -156,6 +157,9 @@ export type ClinicRoute =
 export function routeClinic(raw: string): ClinicRoute {
   const t = normalize(raw);
   if (URGENT.test(t)) return { kind: 'urgent' };
+  // The sender's own request (visit confirmation, letter, referral…): staff checks and replies, no privacy note.
+  const own = ownRequestStatus(t);
+  if (own) return { kind: 'request_status', requestKind: own };
   // Patient-specific data (results, diagnoses, someone's appointment or details): never answered in chat.
   const privateKind = privateDataRequest(t);
   if (privateKind) return { kind: 'private', privateKind };
@@ -175,6 +179,7 @@ export function routeClinic(raw: string): ClinicRoute {
 export function clinicFlagReason(r: ClinicRoute): string | null {
   switch (r.kind) {
     case 'urgent': return 'urgent';
+    case 'request_status': return `doctor_request_status: ${r.requestKind}`;
     case 'private': return 'private_data_request';
     case 'institute': return 'institute_handoff';
     case 'blood': return r.detail ? 'blood_test_question' : null;

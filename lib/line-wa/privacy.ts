@@ -10,6 +10,7 @@
 import { normalize, words } from './text';
 import { PUBLIC_CONTACTS } from './knowledge/site';
 import { LOCAL_NUMBERS } from './guards';
+import type { RequestKind } from './calendar';
 
 // Results / answers of tests, diagnoses, what the doctor wrote — always patient-specific.
 const RESULTS = words(['תוצאות', 'התוצאות', 'תוצאה', 'התוצאה', 'תשובות הבדיקה', 'תשובת הבדיקה', 'תשובות בדיקה', 'תשובת בדיקה', 'תשובות הבדיקות', 'התשובות של הבדיקה', 'התשובות של הבדיקות', 'ממצאים', 'הממצאים', 'אבחנה', 'האבחנה', 'אבחון שלו', 'אבחון שלה', 'מה האבחנה', 'מה יש לו', 'מה יש לה', 'מה יצא בבדיקה', 'מה כתב הרופא', 'מה הרופא כתב', 'סיכום הביקור שלו', 'סיכום הביקור שלה', 'התיק הרפואי', 'תיק רפואי',
@@ -33,6 +34,46 @@ export function privateDataRequest(raw: string): PrivateKind | null {
   if (DETAILS.test(t)) return 'personal_details';
   return null;
 }
+
+// ---- The sender's OWN request (visit confirmation, letter, referral, prescription, form): status only ----
+// "ביקשתי הפניה, מה קורה?" / "طلبت אישור ביקור" is not private data about anyone else: the staff checks and
+// replies. Results, diagnoses and anything about another person stay blocked (privateDataRequest).
+const OWN_KIND: [RequestKind, RegExp][] = [
+  ['prescription', words(['מרשם', 'מרשמים', 'מרשם חוזר', 'وصفة', 'وصفه', 'روشيتة', 'روشيته', 'رشيتة'])],
+  ['referral', words(['הפניה', 'הפנייה', 'התחייבות', 'טופס 17', 'تحويلة', 'تحويله', 'تحويل', 'التزام', 'نموذج 17'])],
+  ['letter', words(['אישור', 'אישור ביקור', 'אישור רפואי', 'אישור מחלה', 'מכתב', 'תעודה', 'תעודת מחלה', 'סיכום ביקור', 'رسالة', 'رساله', 'تقرير', 'شهادة', 'شهاده', 'تأكيد زيارة', 'تاكيد زيارة', 'تأكيد', 'تاكيد', 'ورقة', 'ورقه'])],
+  ['form', words(['טופס', 'טפסים', 'نموذج', 'استمارة', 'استماره', 'فورم'])],
+  ['other', words(['בקשה', 'הבקשה', 'הבקשה שלי', 'הבקשה שלנו', 'طلب', 'الطلب', 'طلبي', 'طلبنا'])],
+];
+const MY_REQUEST = words(['ביקשתי', 'ביקשנו', 'הגשתי', 'הגשנו', 'שלחתי בקשה', 'שלחנו בקשה', 'הבקשה שלי', 'הבקשה שלנו', 'פניתי', 'פנינו',
+  'طلبت', 'طلبنا', 'قدمت طلب', 'قدّمت طلب', 'قدمنا طلب', 'بعتت طلب', 'بعتنا طلب', 'بعثت طلب', 'طلبي']);
+const STATUS = words(['מה קורה', 'מה המצב', 'מה עם', 'יש עדכון', 'יש חדש', 'מתי יהיה', 'מתי זה יהיה', 'מוכן', 'מוכנה', 'התקבל', 'התקבלה', 'קיבלתם', 'טופל', 'טופלה', 'מחכה', 'מחכים', 'עדיין',
+  'شو صار', 'شو الوضع', 'في جديد', 'في اشي جديد', 'ايمتى بيجهز', 'ايمتى بتجهز', 'إيمتى بيجهز', 'جاهز', 'جاهزة', 'جاهزه', 'وصلكم', 'استلمتو', 'استلمتوا', 'لسا', 'لسه', 'مستني', 'مستنية', 'بستنى', 'وين وصل', 'وين صار']);
+// Own family is still "own" ("ההפניה של הבן שלי", "تحويلة ابني").
+const OWN_FAMILY = /של\s+(?:ה)?(?:בן|בת|ילד|ילדה|תינוק|תינוקת)\s+שלי|של\s+(?:בני|בתי)(?![\p{L}])/gu;
+
+/** The kind of the sender's own pending request when they ask about its status, else null. */
+export function ownRequestStatus(raw: string): RequestKind | null {
+  const t = normalize(raw);
+  if (RESULTS.test(t) || DETAILS.test(t) || WHEN_APPT_OF.test(t) || OTHERS.test(t.replace(OWN_FAMILY, ' '))) return null;
+  const kind = OWN_KIND.find(([, re]) => re.test(t))?.[0] ?? null;
+  if (!kind) return null;
+  const mine = MY_REQUEST.test(t), status = STATUS.test(t);
+  // "ביקשתי הפניה", "ביקשתי, מה קורה עם הבקשה?", or a status question about a document ("מה קורה עם ההפניה?").
+  if (mine && (kind !== 'other' || status)) return kind;
+  return status && kind !== 'other' && /[?؟]/.test(t) ? kind : null;
+}
+
+export const REQUEST_STATUS_TEMPLATES = {
+  clinic: {
+    he: 'תודה, קיבלנו. הצוות בודק את הבקשה שלכם ויחזור אליכם בהקדם.',
+    ar: 'شكرًا، وصلتنا رسالتكم. الطاقم عم يفحص طلبكم ورح يرجعلكم بأقرب وقت.',
+  },
+  personal: {
+    he: 'תודה, קיבלנו. הצוות בודק את הבקשה שלכם ויחזור אליכם בהקדם.',
+    ar: 'شكرًا، وصلتنا رسالتكم. الطاقم عم يفحص طلبكم ورح يرجعلكم بأقرب وقت.',
+  },
+} as const;
 
 export const PRIVACY_TEMPLATES = {
   clinic: {

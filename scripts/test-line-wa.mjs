@@ -182,6 +182,7 @@ async function setup(line, { patients = [] } = {}) {
   const pg = new PGlite();
   await pg.exec('create role anon; create role authenticated; create role service_role;');
   await pg.exec(fs.readFileSync(path.join(root, 'supabase/migrations/20261208170000_line_wa_bots.sql'), 'utf8'));
+  await pg.exec(fs.readFileSync(path.join(root, 'supabase/migrations/20261211180000_line_wa_distress.sql'), 'utf8'));
   const q = async (sql, params = []) => (await pg.query(sql, params)).rows;
   const iso = (v) => v?.toISOString?.() ?? v ?? null;
   const store = {
@@ -204,7 +205,7 @@ async function setup(line, { patients = [] } = {}) {
     async reserve(a) { return (await q('select line_wa_reserve_reply($1,$2,$3,$4,$5,$6,$7,$8,$9) as r', [line, a.chat_phone, a.body, a.mode, a.type, a.chatCap, a.globalCap, a.windowMinutes, a.meta]))[0].r; },
     async isPatient(c) { return patients.includes(c); },
     async calendarTask(t) {
-      try { const [r] = await q('insert into wa_calendar_tasks(line,chat_phone,first_name,phone_last4,reason,summary,mode) values($1,$2,$3,$4,$5,$6,$7) returning id', [t.line, t.chat_phone, t.first_name, t.phone_last4, t.reason, t.summary, t.mode]); return { id: r.id }; }
+      try { const [r] = await q('insert into wa_calendar_tasks(line,chat_phone,first_name,phone_last4,reason,summary,mode,priority) values($1,$2,$3,$4,$5,$6,$7,$8) returning id', [t.line, t.chat_phone, t.first_name, t.phone_last4, t.reason, t.summary, t.mode, t.priority]); return { id: r.id }; }
       catch (e) { if (e.code === '23505') return null; throw e; }
     },
     async markTaskSynced(id, g) { await q('update wa_calendar_tasks set synced_at=now(), google_task_id=$2 where id=$1', [id, g]); },
@@ -587,4 +588,114 @@ test('knowledge migration: additive, candidates unapproved and anonymised, no pe
   assert.equal(ok.approved, true); assert.ok(ok.approved_at);
   const approved = (await pg.query('select * from line_wa_knowledge')).rows;
   assert.deepEqual(faqMod.approvedFaq(approved, 'clinic').map((f) => f.slug), ['booking-link']);
+});
+
+// ---------- Distress / self-harm (both lines, before all routes) ----------
+const distress = compile('lib/line-wa/distress.ts');
+
+test('distress: Hebrew and Arabic (incl. colloquial and figures of speech) detected; ordinary texts not', () => {
+  for (const s of ['אני רוצה למות', 'הבן שלי אמר שהוא רוצה להתאבד', 'יש לה פגיעה עצמית, היא חותכת את עצמה', 'נמאס לי לחיות', 'אני לא רוצה לחיות יותר', 'מחשבות אובדניות',
+    'بدي انتحر', 'رح إنتحر', 'تلفوني على وشك الإنهيار عم بنتحر', 'بدي أموت', 'بدي أقتل حالي', 'ابني بيأذي حاله', 'إيذاء النفس', 'ما بدي اعيش', 'انتحر'])
+    assert.ok(distress.isDistress(s), s);
+  for (const s of ['מתי אתם פתוחים?', 'הוא מת מצחוק', 'יש לו חום', 'بدي احجز دور', 'ابني مريض', 'שלום דוקטור', 'מתתי לראות אותך'])
+    assert.equal(distress.isDistress(s), false, s);
+  for (const line of ['clinic', 'personal']) for (const l of ['he', 'ar']) {
+    const tpl = distress.DISTRESS_TEMPLATES[line][l];
+    assert.match(tpl, /1201/); assert.match(tpl, /101/);
+    assert.doesNotMatch(tpl, /!|דחוף|سريع|خطير|מסוכן/);
+    assert.equal(privacy.replyLeak(tpl), null);
+  }
+  const task = cal.buildCalendarTask({ line: 'personal', chatPhone: '972501234567', name: 'דנה', reason: 'distress' });
+  assert.equal(task.priority, 'high');
+  assert.equal(cal.buildCalendarTask({ line: 'clinic', chatPhone: '972501234567', name: 'דנה', reason: 'callback' }).priority, 'normal');
+  assert.doesNotMatch(task.summary, /למות|להתאבד/);
+});
+
+test('clinic distress: calm template + distress flag + high-priority task, before urgent/private/model, even when flagged', async () => {
+  const t = await setup('clinic');
+  const r = await processLineEvent(ev({ body: 'דחוף, הילד אומר שהוא רוצה להתאבד. מה התוצאות?' }), t.deps());
+  assert.equal(r.action, 'sent');
+  assert.equal(r.reply.replace(ig.BOT_MARKER, ''), distress.DISTRESS_TEMPLATES.clinic.he);
+  const c = await chat(t);
+  assert.equal(c.needs_staff, true); assert.equal(c.staff_reason, 'distress');
+  const [task] = await t.q('select reason,priority,mode from wa_calendar_tasks');
+  assert.deepEqual(task, { reason: 'distress', priority: 'high', mode: 'on' });
+  assert.equal(t.ownerTasks.length, 1);
+  assert.equal(t.calls().model, 0);
+  const [m] = await t.q("select meta from line_wa_messages where direction='inbound'");
+  assert.equal(m.meta.priority, 'high');
+  // Already flagged for something else: distress still answers and re-flags.
+  const t2 = await setup('clinic');
+  await processLineEvent(ev({ body: 'צריך מרשם' }), t2.deps());
+  const a = await processLineEvent(ev({ body: 'تلفوني على وشك الإنهيار عم بنتحر' }), t2.deps());
+  assert.equal(a.reply.replace(ig.BOT_MARKER, ''), distress.DISTRESS_TEMPLATES.clinic.ar);
+  assert.equal((await chat(t2)).staff_reason, 'distress');
+  assert.deepEqual((await t2.q('select reason from wa_calendar_tasks order by reason')).map(x => x.reason), ['distress', 'doctor_request']);
+});
+
+test('personal distress: even non-patients get the template (overrides silence); paused/stopped chats get flag + task, no reply', async () => {
+  const t = await setup('personal');
+  const r = await processLineEvent(ev({ line: 'personal', body: 'אחי אני לא יכול יותר, אני רוצה למות' }), t.deps());
+  assert.equal(r.action, 'sent');
+  assert.equal(r.reply.replace(ig.BOT_MARKER, ''), distress.DISTRESS_TEMPLATES.personal.he);
+  assert.equal((await chat(t)).staff_reason, 'distress');
+  assert.equal((await t.q("select priority from wa_calendar_tasks where reason='distress'"))[0].priority, 'high');
+  assert.deepEqual(t.calls(), { model: 0, classifier: 0 });
+  const p = await processLineEvent(ev({ line: 'personal', from: '972506666666@c.us', body: 'د. سامي، بدي أقتل حالي' }), t.deps());
+  assert.equal(p.reply.replace(ig.BOT_MARKER, ''), distress.DISTRESS_TEMPLATES.personal.ar);
+  // Owner is chatting: no bot reply, but flag + task.
+  const t2 = await setup('personal');
+  await processLineEvent(ev({ line: 'personal', event: 'message_create', fromMe: true, body: 'אהלן' }), t2.deps());
+  const q = await processLineEvent(ev({ line: 'personal', body: 'בא לי למות' }), t2.deps());
+  assert.deepEqual([q.action, q.reason], ['skipped', 'paused']);
+  assert.equal(t2.sent.length, 0);
+  assert.equal((await chat(t2)).staff_reason, 'distress');
+  assert.equal((await t2.q("select count(*)::int n from wa_calendar_tasks where reason='distress'"))[0].n, 1);
+});
+
+// ---------- Own request status is not a privacy block ----------
+test('own request status: staff-checking reply + doctor_request_status flag; others/results stay blocked', async () => {
+  for (const [s, k] of [['طلبت אישור ביקור לפני يومين', 'letter'], ['ביקשתי הפניה, מה קורה?', 'referral'], ['מה קורה עם המרשם שביקשתי?', 'prescription'], ['قدمت طلب تحويلة، شو صار؟', 'referral'], ['מה עם ההפניה של הבן שלי?', 'referral'], ['ביקשתי מכתב לגן, יש עדכון?', 'letter']])
+    assert.equal(privacy.ownRequestStatus(s), k, s);
+  for (const s of ['ביקשתי את התוצאות של הבדיקה', 'מה ההפניה של אחמד?', 'طلبت نتيجة التحليل', 'ביקשתי את הטלפון של המורה', 'צריך מרשם', 'מתי אתם פתוחים?'])
+    assert.equal(privacy.ownRequestStatus(s), null, s);
+  assert.equal(clinic.routeClinic('ביקשתי הפניה, מה קורה?').kind, 'request_status');
+  assert.equal(clinic.routeClinic('מה התוצאות של בדיקת הדם?').kind, 'private');
+  assert.equal(clinic.routeClinic('מה ההפניה של אחמד?').kind, 'private');
+
+  const t = await setup('clinic');
+  const r = await processLineEvent(ev({ body: 'مرحبا، طلبت אישור ביקור قبل يومين، شو صار فيه؟' }), t.deps());
+  assert.equal(r.reply.replace(ig.BOT_MARKER, ''), privacy.REQUEST_STATUS_TEMPLATES.clinic.ar);
+  assert.doesNotMatch(r.reply, /خصوصية|פרטיות/);
+  assert.equal((await chat(t)).staff_reason, 'doctor_request_status: letter');
+  assert.equal(t.calls().model, 0);
+
+  const p = await setup('personal', { patients: ['972501234567'] });
+  const h = await processLineEvent(ev({ line: 'personal', body: 'ביקשתי הפניה, מה קורה?' }), p.deps());
+  assert.equal(h.reply.replace(ig.BOT_MARKER, ''), privacy.REQUEST_STATUS_TEMPLATES.personal.he);
+  assert.doesNotMatch(h.reply, /פרטיות/);
+  assert.equal((await chat(p)).staff_reason, 'doctor_request_status: referral');
+  const o = await processLineEvent(ev({ line: 'personal', from: '972501000001@c.us', body: 'מה התוצאות של בדיקת הדם?' }), p.deps());
+  assert.ok(o.reason === 'personal_silent' || /פרטיות/.test(o.reply ?? ''));
+});
+
+// ---------- Personal line: doctors / professional colleagues get silence ----------
+test('personal professional: doctors/colleagues/hospital staff → silence, logged as professional, no flag', async () => {
+  for (const s of ['שלום, אני ד״ר כהן מרמב״ם, לגבי מטופל משותף', 'בוקר טוב, מדברת מבית החולים העמק לגבי ילד שהופנה', 'בקשר לילד עם החום\n- ד"ר יוסי לוי', 'مرحبا، انا الدكتور سامي من مستشفى الناصرة', 'معك د. رامي، بخصوص طفل عندي', 'مكتوب من دكتور الاعصاب: الطفل بحاجة لمتابعة', 'انا طبيبة اطفال بمستشفى العفولة', 'בקשה לגבי הבדיקה, תודה\nDr. Levi', 'אני רופאה במחלקת ילדים'])
+    assert.ok(personal.isProfessional(s), s);
+  for (const s of ['שלום דוקטור, לבן שלי יש חום מאתמול', 'كيفك يا دكتور، شو الأخبار', 'תודה רבה ד״ר נמוז', 'תודה, דוקטור יקר', 'شكرا دكتور باسم', 'شكرا يا دكتور الله يعطيك العافية', 'צריך מרשם לאנטיביוטיקה', 'היינו בבית חולים אתמול עם הילד'])
+    assert.equal(personal.isProfessional(s), false, s);
+
+  const t = await setup('personal', { patients: ['972501234567'] });
+  const r = await processLineEvent(ev({ line: 'personal', body: 'مرحبا، انا الدكتور سامي من مستشفى الناصرة، بخصوص طفل عنده حرارة' }), t.deps());
+  assert.deepEqual([r.action, r.reason], ['skipped', 'professional']);
+  const n = await processLineEvent(ev({ line: 'personal', from: '972508888888@c.us', body: 'לגבי הילד עם הפריחה שהפניתי אליך\nד״ר רונית אבני' }), t.deps());
+  assert.equal(n.reason, 'professional');
+  assert.equal(t.sent.length, 0);
+  assert.equal((await chat(t)).needs_staff, false);
+  assert.deepEqual(t.calls(), { model: 0, classifier: 0 });
+  const [m] = await t.q("select meta from line_wa_messages where chat_phone='972501234567' and direction='inbound'");
+  assert.equal(m.meta.skip, 'professional');
+  // A patient addressing the doctor is still redirected as before.
+  assert.match((await processLineEvent(ev({ line: 'personal', from: '972502000002@c.us', body: 'שלום דוקטור, לבן שלי יש חום מאתמול' }), t.deps())).reply, /054-349-6656/);
 });
