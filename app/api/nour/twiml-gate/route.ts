@@ -1,12 +1,15 @@
 import { NextRequest } from 'next/server';
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { normalisePhone } from '@/lib/nour-auth';
+import { parseBlockedNumbers, rowBlocks } from '@/lib/nour/blocklist';
 
 /**
  * POST /api/nour/twiml-gate
  *
  * Called by Twilio when a call arrives at Nour's number.
- * Checks VIP list — if caller is VIP, <Reject> to let the original
+ * Checks the blocklist first (public.nour_block_list or env NOUR_BLOCKED_NUMBERS):
+ * listed numbers get <Reject reason="rejected"/> and never reach the agent.
+ * Then the VIP list — if caller is VIP, <Reject> to let the original
  * partner cellular network keep ringing the user's phone.
  * Otherwise <Redirect> to ElevenLabs Conversational AI SIP endpoint.
  *
@@ -26,12 +29,38 @@ async function isVip(phone: string): Promise<{ vip: boolean; name?: string }> {
   return { vip: !!data, name: data?.name };
 }
 
+async function isBlocked(phone: string): Promise<{ blocked: boolean; source?: 'env' | 'table' }> {
+  if (parseBlockedNumbers(process.env.NOUR_BLOCKED_NUMBERS).has(phone)) return { blocked: true, source: 'env' };
+  try {
+    const supabase = getSupabaseAdmin();
+    const { data, error } = await supabase
+      .from('nour_block_list')
+      .select('phone_e164, expires_at')
+      .eq('phone_e164', phone)
+      .maybeSingle();
+    // Fail open: a missing table or DB error must never block real callers.
+    if (error) return { blocked: false };
+    return rowBlocks(data) ? { blocked: true, source: 'table' } : { blocked: false };
+  } catch {
+    return { blocked: false };
+  }
+}
+
 export async function POST(req: NextRequest) {
   const form = await req.formData();
   const from = form.get('From')?.toString() || '';
   const normalisedFrom = normalisePhone(from) || from;
 
   console.log(`[nour/twiml-gate] incoming call from ${from} (normalised: ${normalisedFrom})`);
+
+  const block = await isBlocked(normalisedFrom);
+  if (block.blocked) {
+    console.log(`[nour/twiml-gate] blocked caller …${normalisedFrom.slice(-4)} (${block.source}) — rejecting`);
+    return new Response(
+      `<?xml version="1.0" encoding="UTF-8"?><Response><Reject reason="rejected"/></Response>`,
+      { headers: XML_HEADERS },
+    );
+  }
 
   const { vip, name } = await isVip(normalisedFrom);
 

@@ -6,12 +6,12 @@
 |---|---|
 | `prompt.md` | ההנחיות המלאות של הסוכנת |
 | `first-message.txt` | משפט הפתיחה |
-| `agent.json` | שפה, מודל, כלים ו־webhook לצורך בקרה. הטוקן מוסתר (`${VOICE_AGENT_TOKEN}`) |
+| `agent.json` | שפה, מודל, כלים ו־webhook לצורך בקרה. הטוקן מוסתר (`${VOICE_AGENT_TOKEN}`). השדה `guardrails` הוא העתק של `platform_settings.guardrails` |
 
 ## תהליך שינוי
 
 1. עורכים את `prompt.md` או `first-message.txt` בענף ופותחים PR.
-2. אחרי המיזוג: `npm run agents:push`. הסקריפט מעדכן רק את מה שהשתנה ובודק שהשינוי נקלט ב־ElevenLabs.
+2. אחרי המיזוג: `npm run agents:push`. הסקריפט מעדכן רק את מה שהשתנה (פרומפט, משפט פתיחה ו־guardrails) ובודק שהשינוי נקלט ב־ElevenLabs.
 3. `npm run agents:check` משווה את המאגר מול ההגדרות החיות ומדווח על כל שינוי שנעשה ידנית ב־ElevenLabs. במקרה כזה מריצים `npm run agents:pull` ושומרים את השינוי ב־PR.
 
-כלים, מספרי טלפון ו־webhooks אינם נדחפים אוטומטית; הם נשמרים כאן כדי לזהות שינוי.
+כלים, מספרי טלפון ו־webhooks אינם נדחפים אוטומטית (guardrails כן); הם נשמרים כאן כדי לזהות שינוי.
