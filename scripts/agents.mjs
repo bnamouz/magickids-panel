@@ -8,7 +8,8 @@
  *
  * Env: ELEVENLABS_API_KEY, ELEVENLABS_AGENT_ID (Sarah), NOUR_ELEVENLABS_AGENT_ID.
  * Tool definitions are versioned for review and drift detection, but `push` only
- * updates the prompt and first message. Tool headers carry VOICE_AGENT_TOKEN,
+ * updates the prompt, the first message and the guardrails block
+ * (platform_settings.guardrails, stored as `guardrails` in agent.json). Tool headers carry VOICE_AGENT_TOKEN,
  * which is never written to the repo.
  */
 import fs from 'node:fs';
@@ -59,6 +60,7 @@ function snapshot(d) {
       tools: (p.tools ?? []).map((t) => ({ name: t.name, description: t.description, api_schema: t.api_schema })),
       post_call_webhook: d.platform_settings?.workspace_overrides?.webhooks ?? null,
     }),
+    guardrails: d.platform_settings?.guardrails ?? null,
   };
 }
 
@@ -70,10 +72,12 @@ const files = (name) => ({
 
 function readRepo(name) {
   const f = files(name);
+  const { guardrails = null, ...meta } = JSON.parse(fs.readFileSync(f.meta, 'utf8'));
   return {
     prompt: fs.readFileSync(f.prompt, 'utf8'),
     firstMessage: fs.readFileSync(f.firstMessage, 'utf8'),
-    meta: JSON.parse(fs.readFileSync(f.meta, 'utf8')),
+    meta,
+    guardrails,
   };
 }
 
@@ -81,6 +85,7 @@ function diff(repo, now) {
   const out = [];
   if (repo.prompt !== now.prompt) out.push('prompt');
   if (repo.firstMessage !== now.firstMessage) out.push('first message');
+  if (repo.guardrails && JSON.stringify(repo.guardrails) !== JSON.stringify(now.guardrails)) out.push('guardrails');
   if (JSON.stringify(repo.meta) !== JSON.stringify(now.meta)) out.push('settings/tools (not pushed automatically)');
   return out;
 }
@@ -100,7 +105,7 @@ async function main() {
       fs.mkdirSync(path.dirname(f.prompt), { recursive: true });
       fs.writeFileSync(f.prompt, now.prompt);
       fs.writeFileSync(f.firstMessage, now.firstMessage);
-      fs.writeFileSync(f.meta, JSON.stringify(now.meta, null, 2) + '\n');
+      fs.writeFileSync(f.meta, JSON.stringify({ ...now.meta, guardrails: now.guardrails }, null, 2) + '\n');
       console.log(`${name}: saved`);
       continue;
     }
@@ -111,18 +116,23 @@ async function main() {
       if (changes.length) drift = true;
       continue;
     }
-    // push: prompt + first message only
+    // push: prompt + first message + guardrails only
     const patch = { conversation_config: { agent: {} } };
-    if (repo.prompt !== now.prompt) patch.conversation_config.agent.prompt = { prompt: repo.prompt };
-    if (repo.firstMessage !== now.firstMessage) patch.conversation_config.agent.first_message = repo.firstMessage;
-    if (!Object.keys(patch.conversation_config.agent).length) { console.log(`${name}: nothing to push`); continue; }
+    const pushed = [];
+    if (repo.prompt !== now.prompt) { patch.conversation_config.agent.prompt = { prompt: repo.prompt }; pushed.push('prompt'); }
+    if (repo.firstMessage !== now.firstMessage) { patch.conversation_config.agent.first_message = repo.firstMessage; pushed.push('first message'); }
+    if (repo.guardrails && JSON.stringify(repo.guardrails) !== JSON.stringify(now.guardrails)) {
+      patch.platform_settings = { guardrails: repo.guardrails };
+      pushed.push('guardrails');
+    }
+    if (!pushed.length) { console.log(`${name}: nothing to push`); continue; }
     const r = await fetch(`${API}/${id}`, {
       method: 'PATCH', headers: { 'xi-api-key': KEY, 'content-type': 'application/json' }, body: JSON.stringify(patch),
     });
     if (!r.ok) throw new Error(`${name}: ElevenLabs PATCH ${r.status} ${await r.text()}`);
     const after = diff(repo, snapshot(await live(id))).filter((c) => c !== 'settings/tools (not pushed automatically)');
     if (after.length) throw new Error(`${name}: push not reflected live (${after.join(', ')})`);
-    console.log(`${name}: pushed ${Object.keys(patch.conversation_config.agent).join(' + ')}`);
+    console.log(`${name}: pushed ${pushed.join(' + ')}`);
   }
   if (drift) process.exit(1);
 }
