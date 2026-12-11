@@ -1,5 +1,7 @@
 name: upay-reconcile
-# Every 10 minutes: trusted re-check of recent unpaid UPAY card payments (parent closed the tab, IPN lost).
+# Backup and manual runs only. GitHub delays and drops scheduled runs on this repository (1-3 runs a day instead of
+# 144), so the on-time scheduler is the database (pg_cron + pg_net, docs/scheduler.md).
+# Trusted re-check of recent unpaid UPAY card payments (parent closed the tab, IPN lost).
 # Does nothing while UPAY is not configured on the server. Needs the repo secret UPAY_RECONCILE_SECRET (same value as the Vercel env).
 # Without the secret the job is skipped. Any non-2xx answer (403, 503, timeout) fails the job, so it shows up red.
 # The server also holds a database lease (upay_cron_leases), so overlapping runs from any scheduler are skipped.

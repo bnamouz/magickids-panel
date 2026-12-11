@@ -31,7 +31,8 @@
     "test:parent-cancel": "node --test scripts/test-parent-cancel.mjs",
     "test:treatment-payment": "node --test scripts/test-treatment-payment.mjs",
     "test:store": "node --test scripts/test-store.mjs",
-    "test:nour-calls": "node --test scripts/test-nour-calls.mjs"
+    "test:nour-calls": "node --test scripts/test-nour-calls.mjs",
+    "test:scheduler": "node --test scripts/test-scheduler-ticket.mjs"
   },
   "dependencies": {
     "@react-pdf/renderer": "^4.6.1",
