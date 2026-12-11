@@ -187,7 +187,7 @@ test('the request form asks about Maccabi Sheli and the stages in three language
   assert.match(form, /sheli==='no'&&<fieldset[^>]*data-stages>/);
   assert.match(form, /name="stages" type="radio" required value=\{option\}/);
   assert.ok(form.includes("if(sheli==='no'&&stages)data.set('stages',stages);"));
-  assert.ok(form.includes("if(sheli==='no'){"));
+  assert.ok(form.includes("if(sheli==='no'&&!paid){"));
   assert.ok(form.includes('saveMoxoPayPrefill('));
   assert.ok(form.includes('location.assign(payUrl)'));
   const pay = read('components/payments/ParentCheckout.tsx');
