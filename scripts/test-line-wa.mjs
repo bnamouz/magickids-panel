@@ -199,7 +199,7 @@ async function setup(line, { patients = [] } = {}) {
     async botRepliedSince(c, minutes) { return (await q("select count(*)::int n from line_wa_messages where line=$1 and chat_phone=$2 and direction='bot' and status in ('shadow','sending','sent','uncertain') and created_at>now()-make_interval(mins=>$3)", [line, c, minutes]))[0].n > 0; },
     async updateMessage(id, p) { await q('update line_wa_messages set status=coalesce($2,status), send_id=coalesce($3,send_id), meta=meta||$4, body=coalesce($5,body) where id=$1', [id, p.status ?? null, p.send_id ?? null, p.meta ?? {}, p.body ?? null]); },
     history: (c, n, ex) => q("select direction,body,status from (select * from line_wa_messages where line=$1 and chat_phone=$2 and id<>$4 and direction in ('inbound','bot','staff') order by created_at desc limit $3) x order by created_at", [line, c, n, ex]),
-    async pause(c, until, reason) { await q('update line_wa_chats set paused_until=$3, paused_reason=$4 where line=$1 and chat_phone=$2 and (paused_until is null or paused_until < $3)', [line, c, until.toISOString(), reason]); },
+    async pause(c, until, reason) { await q('update line_wa_chats set paused_until=$3, paused_reason=$4 where line=$1 and chat_phone=$2 and (paused_until is null or paused_until < $3)', [line, c, until.toISOString(), reason]); if (reason === 'staff_takeover') await q('update line_wa_chats set needs_staff=false, handled_at=now() where line=$1 and chat_phone=$2 and needs_staff', [line, c]); },
     async flag(c, reason) { await q('update line_wa_chats set needs_staff=true, staff_reason=$3 where line=$1 and chat_phone=$2', [line, c, reason]); },
     async stop(c) { await q('update line_wa_chats set bot_stopped_at=now() where line=$1 and chat_phone=$2 and bot_stopped_at is null', [line, c]); },
     async reserve(a) { return (await q('select line_wa_reserve_reply($1,$2,$3,$4,$5,$6,$7,$8,$9) as r', [line, a.chat_phone, a.body, a.mode, a.type, a.chatCap, a.globalCap, a.windowMinutes, a.meta]))[0].r; },
@@ -287,7 +287,7 @@ test('clinic hand-offs: institute topics, doctor requests (+ owner task), blood 
   assert.equal((await chat(t, '972501000001')).staff_reason, 'institute_handoff');
 
   const d = await processLineEvent(ev({ from: '972501000002@c.us', body: 'אפשר מרשם חוזר בבקשה?', pushname: 'סמיר' }), t.deps());
-  assert.match(d.reply, /קיבלנו את הבקשה לרופא/);
+  assert.match(d.reply, /את המרשם מוציא ד״ר נמוז בעצמו/);
   assert.equal((await chat(t, '972501000002')).staff_reason, 'doctor_request: prescription');
   const [task] = await t.q('select * from wa_calendar_tasks');
   assert.equal(task.reason, 'doctor_request'); assert.equal(task.phone_last4, '0002'); assert.equal(task.mode, 'on');
@@ -698,4 +698,14 @@ test('personal professional: doctors/colleagues/hospital staff → silence, logg
   assert.equal(m.meta.skip, 'professional');
   // A patient addressing the doctor is still redirected as before.
   assert.match((await processLineEvent(ev({ line: 'personal', from: '972502000002@c.us', body: 'שלום דוקטור, לבן שלי יש חום מאתמול' }), t.deps())).reply, /054-349-6656/);
+});
+
+test('staff reply clears the open flag (handled_at set, needs_staff false)', async () => {
+  const t = await setup('clinic');
+  await processLineEvent(ev({ body: 'אפשר מרשם חוזר בבקשה?' }), t.deps());
+  assert.equal((await chat(t)).needs_staff, true);
+  await processLineEvent(ev({ event: 'message_create', fromMe: true, body: 'שלום, המרשם נשלח' }), t.deps());
+  const c = await chat(t);
+  assert.equal(c.needs_staff, false);
+  assert.ok(c.handled_at);
 });

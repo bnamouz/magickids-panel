@@ -205,7 +205,7 @@ async function decideClinic(e: WaEvent, text: string, lang: 'he' | 'ar', flagged
     case 'request_status': return { reply: REQUEST_STATUS_TEMPLATES.clinic[lang], flag };
     case 'institute': return { reply: CLINIC_TEMPLATES.institute[lang], flag };
     case 'blood': return { reply: route.detail ? CLINIC_TEMPLATES.bloodQuestion[lang] : CLINIC_TEMPLATES.bloodHours[lang], flag };
-    case 'doctor': return { reply: `${CLINIC_TEMPLATES.doctor[lang]}\n${botLinkUrl('pediatrics_booking', lang)}`, flag, calendar: { reason: 'doctor_request', kind: route.requestKind } };
+    case 'doctor': return { reply: `${(CLINIC_TEMPLATES.doctorRequest[route.requestKind] ?? CLINIC_TEMPLATES.doctor)[lang]}\n${botLinkUrl('pediatrics_booking', lang)}`, flag, calendar: { reason: 'doctor_request', kind: route.requestKind } };
     case 'appointment_change': return { reply: CLINIC_TEMPLATES.appointmentChange[lang], flag };
     case 'callback': return { reply: CLINIC_TEMPLATES.callback[lang], flag, calendar: { reason: 'callback' } };
     case 'medical': return { reply: mentionsBooking(text) ? `${CLINIC_TEMPLATES.medical[lang]}\n\n${link}` : CLINIC_TEMPLATES.medical[lang], flag };

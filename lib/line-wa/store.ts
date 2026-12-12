@@ -75,6 +75,11 @@ export function lineStore(db: SupabaseClient, line: Line): LineStore {
       if (r.error) throw new Error('pause_failed');
       const o = await db.from(CHAT).update({ last_outbound_at: at, updated_at: at }).eq('line', line).eq('chat_phone', chat_phone);
       if (o.error) throw new Error('pause_failed');
+      // A staff reply answers the open flag: mark it handled so reports and the inbox show it as done.
+      if (reason === 'staff_takeover') {
+        const h = await db.from(CHAT).update({ needs_staff: false, handled_at: at, updated_at: at }).eq('line', line).eq('chat_phone', chat_phone).eq('needs_staff', true);
+        if (h.error) throw new Error('pause_failed');
+      }
     },
     async flag(chat_phone, reason) {
       const at = new Date().toISOString();
