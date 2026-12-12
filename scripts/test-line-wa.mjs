@@ -287,7 +287,7 @@ test('clinic hand-offs: institute topics, doctor requests (+ owner task), blood 
   assert.equal((await chat(t, '972501000001')).staff_reason, 'institute_handoff');
 
   const d = await processLineEvent(ev({ from: '972501000002@c.us', body: 'אפשר מרשם חוזר בבקשה?', pushname: 'סמיר' }), t.deps());
-  assert.match(d.reply, /קיבלנו את הבקשה לרופא/);
+  assert.match(d.reply, /את המרשם מוציא ד״ר נמוז בעצמו/);
   assert.equal((await chat(t, '972501000002')).staff_reason, 'doctor_request: prescription');
   const [task] = await t.q('select * from wa_calendar_tasks');
   assert.equal(task.reason, 'doctor_request'); assert.equal(task.phone_last4, '0002'); assert.equal(task.mode, 'on');
