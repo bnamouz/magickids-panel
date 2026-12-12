@@ -26,3 +26,16 @@ jobs:
           if [ -z "$SECRET" ]; then echo "UPAY_RECONCILE_SECRET not set; skipping"; exit 0; fi
           out=$(curl -sS --fail-with-body -m 70 -X POST -H "x-reconcile-secret: $SECRET" https://app.magickidsinstitute.com/api/cron/upay-reconcile) || { echo "${out:0:400}"; exit 1; }
           echo "${out:0:400}"
+      # Independent check of the database scheduler (docs/scheduler.md): red when the scheduled re-check has not
+      # completed successfully in the last 30 minutes. The server then also e-mails the owner. Runs even when the step
+      # above failed. 404 means the watchdog is not deployed yet.
+      - name: Check the database scheduler
+        if: ${{ !cancelled() }}
+        env:
+          SECRET: ${{ secrets.UPAY_RECONCILE_SECRET }}
+        run: |
+          if [ -z "$SECRET" ]; then echo "UPAY_RECONCILE_SECRET not set; skipping"; exit 0; fi
+          code=$(curl -sS -m 40 -o /tmp/watchdog.json -w '%{http_code}' -X POST -H "x-reconcile-secret: $SECRET" https://app.magickidsinstitute.com/api/cron/scheduler-watchdog) || { echo "request failed"; exit 1; }
+          head -c 400 /tmp/watchdog.json; echo
+          if [ "$code" = "404" ]; then echo "watchdog not deployed yet; skipping"; exit 0; fi
+          [ "$code" = "200" ] || exit 1
