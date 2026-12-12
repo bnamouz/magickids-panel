@@ -67,7 +67,61 @@ The GitHub workflow keeps working as before, so stopping the database schedule r
 ## Housekeeping
 
 - Tickets older than two days are deleted by `scheduler_call` itself.
-- `cron.job_run_details` grows by 144 rows a day for this job. If it needs trimming, add a daily job: `delete from cron.job_run_details where end_time < now() - interval '14 days'`.
+- `cron.job_run_details` grows by 144 rows a day for each 10-minute job. The daily job `scheduler-cleanup` (01:17 UTC) deletes rows older than 14 days:
+
+  ```sql
+  select cron.schedule('scheduler-cleanup', '17 1 * * *',
+    $$delete from cron.job_run_details where end_time < now() - interval '14 days'$$);
+  ```
+
+## Production state
+
+Since 12 December 2026 production runs `upay-reconcile` (every 10 minutes) and `scheduler-cleanup` (daily). `select jobname, schedule, active from cron.job` shows the current list.
+
+## Watchdog (alert when the schedule stops)
+
+Migration `20261212210000_scheduler_watchdog.sql`, `lib/cron/scheduler-watchdog.ts`, `/api/cron/scheduler-watchdog`.
+
+`public.scheduler_health('<job>')` (service role only) summarises one job: is it scheduled, and how many seconds since the database last fired it, since the application last accepted a call, and since the last call that was accepted and answered 2xx. The watchdog endpoint reads it for `upay-reconcile`:
+
+- A successful run in the last 30 minutes → `200 {healthy: true}`. If `SCHEDULER_HEARTBEAT_URL` (https) is set, the endpoint also sends a GET to it; unset means off.
+- Otherwise → `503 {healthy: false, reason}` and one e-mail from the institute mailbox to the owner, at most one per six hours while it lasts (`clinic_notifications` id `scheduler-alert:upay-reconcile:<date>:<window>`). Reasons: `not_scheduled`, `no_runs` (the database did not fire), `not_accepted` (the application did not accept the calls), `failing` (accepted, but no 2xx answer).
+- The state cannot be read (database unreachable, migration missing) → `503 {reason: "check_failed"}`, no e-mail.
+
+The endpoint reads nothing from the request. Who calls it, and what each caller can notice:
+
+| Caller | How often | Notices |
+|---|---|---|
+| The database (`scheduler-watchdog` job, one-time ticket) | every 10 minutes, five minutes after the re-check | the re-check answering errors or being rejected, within about 30–40 minutes |
+| GitHub backup workflow (second step, `x-reconcile-secret`) | when GitHub runs it, in practice 1–3 times a day | also a database schedule that stopped firing; the run turns red, so GitHub notifies as well |
+| Vercel cron (`vercel.json`, `Bearer CRON_SECRET`) | once a day, 04:00 UTC | the same, at least once a day |
+
+Limit to know: if pg_cron or pg_net stops entirely, the database cannot call the watchdog either, so only the two slower callers notice, hours later. An external heartbeat monitor closes that gap: it expects the GET from `SCHEDULER_HEARTBEAT_URL` every 10 minutes and alerts by itself when the pings stop, whatever the cause (database, application, hosting). It needs an account at such a service and the URL as a production environment variable; both are the owner's decision.
+
+Rollout (each step needs the owner's explicit approval; the migration goes first, because the endpoint answers 503 without it):
+
+1. Apply `20261212210000_scheduler_watchdog.sql` to production. It narrows `service_role` on `scheduler_tickets` to select and update and creates `scheduler_health`. It schedules and sends nothing.
+2. Merge and deploy.
+3. One manual check, expected `200` with `"healthy":true`, no e-mail:
+
+   ```sql
+   select public.scheduler_call('scheduler-watchdog', '/api/cron/scheduler-watchdog');
+   ```
+
+4. Optional, once: the fixed test e-mail to the owner (`scheduler-alert-test:v1`; a second call sends nothing):
+
+   ```sql
+   select public.scheduler_call('scheduler-watchdog-test', '/api/cron/scheduler-watchdog');
+   ```
+
+5. Production only – start the watchdog schedule:
+
+   ```sql
+   select cron.schedule('scheduler-watchdog', '5,15,25,35,45,55 * * * *',
+     $$select public.scheduler_call('scheduler-watchdog', '/api/cron/scheduler-watchdog')$$);
+   ```
+
+When `upay-reconcile` is stopped on purpose, stop the watchdog too (`select cron.unschedule('scheduler-watchdog');`), otherwise it reports `not_scheduled` every six hours.
 
 ## Adding another endpoint later
 
